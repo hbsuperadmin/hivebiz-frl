@@ -1,0 +1,2455 @@
+<!DOCTYPE html>
+<html lang="th"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>สัญญาข้อตกลงตัวแทนร่วม (Freelance Co-Agent) - บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Sarabun (สำหรับเอกสารราชการ/สัญญา) และ Caveat/Dancing Script สำหรับลายเซ็นพิมพ์ -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&amp;family=Dancing+Script:wght@600;700&amp;family=Sarabun:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&amp;display=swap" rel="stylesheet">
+  <!-- Font Awesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+
+  <style>
+    :root {
+      --primary-navy: #0f172a;
+      --accent-gold: #b45309;
+    }
+
+    body {
+      font-family: 'Sarabun', sans-serif;
+      background-color: #f1f5f9;
+      color: #1e293b;
+    }
+
+    .signature-script-1 {
+      font-family: 'Dancing Script', cursive;
+    }
+    .signature-script-2 {
+      font-family: 'Caveat', cursive;
+    }
+
+    /* กระดาษเอกสาร A4 บนหน้าจอ */
+    .a4-sheet {
+      width: 100%;
+      max-width: 210mm;
+      min-height: 297mm;
+      background: #ffffff;
+      margin: 0 auto;
+      padding: 16mm 18mm;
+      box-shadow: 0 10px 30px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.05);
+      border: 1px solid #e2e8f0;
+      color: #111827;
+      line-height: 1.55;
+      font-size: 13.5px;
+      position: relative;
+    }
+
+    @media (max-width: 768px) {
+      .a4-sheet {
+        padding: 16px 14px;
+        font-size: 13px;
+        min-height: auto;
+      }
+    }
+
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    /* Canvas signature styling */
+    .sig-canvas {
+      touch-action: none;
+      cursor: crosshair;
+      background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+
+    /* Print / Export PDF Styling */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 12mm 14mm;
+      }
+      body {
+        background: #ffffff !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      #preview-wrapper {
+        display: block !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        overflow: visible !important;
+        height: auto !important;
+      }
+      .a4-sheet {
+        box-shadow: none !important;
+        border: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: auto !important;
+        font-size: 12.5px !important;
+        line-height: 1.48 !important;
+      }
+      .page-break-before {
+        page-break-before: always;
+        break-before: page;
+        padding-top: 10mm !important;
+      }
+      .avoid-break {
+        page-break-inside: avoid;
+        break-inside: avoid;
+      }
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0, 0, 0, 0);white-space:nowrap;border-width:0}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-0{inset:0px}.right-4{right:1rem}.top-0{top:0px}.top-4{top:1rem}.z-40{z-index:40}.z-50{z-index:50}.col-span-4{grid-column:span 4 / span 4}.col-span-8{grid-column:span 8 / span 8}.mx-auto{margin-left:auto;margin-right:auto}.my-1{margin-top:0.25rem;margin-bottom:0.25rem}.mb-1{margin-bottom:0.25rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-6{margin-bottom:1.5rem}.ml-1{margin-left:0.25rem}.ml-auto{margin-left:auto}.mr-1{margin-right:0.25rem}.mr-1\.5{margin-right:0.375rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-1\.5{margin-top:0.375rem}.mt-2{margin-top:0.5rem}.mt-3{margin-top:0.75rem}.mt-4{margin-top:1rem}.mt-8{margin-top:2rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-10{height:2.5rem}.h-11{height:2.75rem}.h-16{height:4rem}.h-2{height:0.5rem}.h-36{height:9rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-7{height:1.75rem}.h-9{height:2.25rem}.max-h-16{max-height:4rem}.max-h-\[100mm\]{max-height:100mm}.max-h-\[115mm\]{max-height:115mm}.min-h-\[155px\]{min-height:155px}.min-h-screen{min-height:100vh}.w-10{width:2.5rem}.w-16{width:4rem}.w-2{width:0.5rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-7{width:1.75rem}.w-9{width:2.25rem}.w-auto{width:auto}.w-full{width:100%}.max-w-\[1600px\]{max-width:1600px}.max-w-\[180px\]{max-width:180px}.max-w-\[210mm\]{max-width:210mm}.max-w-md{max-width:28rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}@keyframes pulse{50%{opacity:.5}}.animate-pulse{animation:pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-0{gap:0px}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-5{gap:1.25rem}.gap-6{gap:1.5rem}.space-y-1 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.25rem * var(--tw-space-y-reverse))}.space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-md{border-radius:0.375rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-r{border-right-width:1px}.border-t{border-top-width:1px}.border-t-2{border-top-width:2px}.border-dashed{border-style:dashed}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138 / var(--tw-border-opacity, 1))}.border-amber-200\/70{border-color:rgb(253 230 138 / 0.7)}.border-amber-500\/30{border-color:rgb(245 158 11 / 0.3)}.border-rose-300{--tw-border-opacity:1;border-color:rgb(253 164 175 / var(--tw-border-opacity, 1))}.border-slate-100{--tw-border-opacity:1;border-color:rgb(241 245 249 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225 / var(--tw-border-opacity, 1))}.border-slate-400{--tw-border-opacity:1;border-color:rgb(148 163 184 / var(--tw-border-opacity, 1))}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.border-slate-900{--tw-border-opacity:1;border-color:rgb(15 23 42 / var(--tw-border-opacity, 1))}.border-white{--tw-border-opacity:1;border-color:rgb(255 255 255 / var(--tw-border-opacity, 1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199 / var(--tw-bg-opacity, 1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235 / var(--tw-bg-opacity, 1))}.bg-amber-50\/80{background-color:rgb(255 251 235 / 0.8)}.bg-amber-500{--tw-bg-opacity:1;background-color:rgb(245 158 11 / var(--tw-bg-opacity, 1))}.bg-amber-500\/20{background-color:rgb(245 158 11 / 0.2)}.bg-blue-100{--tw-bg-opacity:1;background-color:rgb(219 234 254 / var(--tw-bg-opacity, 1))}.bg-blue-700{--tw-bg-opacity:1;background-color:rgb(29 78 216 / var(--tw-bg-opacity, 1))}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229 / var(--tw-bg-opacity, 1))}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-rose-50{--tw-bg-opacity:1;background-color:rgb(255 241 242 / var(--tw-bg-opacity, 1))}.bg-rose-600{--tw-bg-opacity:1;background-color:rgb(225 29 72 / var(--tw-bg-opacity, 1))}.bg-sky-600{--tw-bg-opacity:1;background-color:rgb(2 132 199 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-100\/80{background-color:rgb(241 245 249 / 0.8)}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-slate-50\/40{background-color:rgb(248 250 252 / 0.4)}.bg-slate-50\/70{background-color:rgb(248 250 252 / 0.7)}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-slate-900\/60{background-color:rgb(15 23 42 / 0.6)}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right, var(--tw-gradient-stops))}.from-amber-500{--tw-gradient-from:#f59e0b var(--tw-gradient-from-position);--tw-gradient-to:rgb(245 158 11 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.to-amber-600{--tw-gradient-to:#d97706 var(--tw-gradient-to-position)}.object-contain{object-fit:contain}.object-cover{object-fit:cover}.p-1{padding:0.25rem}.p-1\.5{padding:0.375rem}.p-2{padding:0.5rem}.p-2\.5{padding:0.625rem}.p-3{padding:0.75rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.pb-2{padding-bottom:0.5rem}.pb-3{padding-bottom:0.75rem}.pl-3{padding-left:0.75rem}.pl-4{padding-left:1rem}.pt-0\.5{padding-top:0.125rem}.pt-1{padding-top:0.25rem}.pt-2{padding-top:0.5rem}.pt-2\.5{padding-top:0.625rem}.pt-3{padding-top:0.75rem}.pt-6{padding-top:1.5rem}.text-center{text-align:center}.text-right{text-align:right}.text-justify{text-align:justify}.font-mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}.text-2xl{font-size:1.5rem;line-height:2rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[13px\]{font-size:13px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.leading-tight{line-height:1.25}.tracking-tight{letter-spacing:-0.025em}.tracking-wide{letter-spacing:0.025em}.tracking-wider{letter-spacing:0.05em}.tracking-widest{letter-spacing:0.1em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77 / var(--tw-text-opacity, 1))}.text-amber-400{--tw-text-opacity:1;color:rgb(251 191 36 / var(--tw-text-opacity, 1))}.text-amber-600{--tw-text-opacity:1;color:rgb(217 119 6 / var(--tw-text-opacity, 1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9 / var(--tw-text-opacity, 1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235 / var(--tw-text-opacity, 1))}.text-blue-700{--tw-text-opacity:1;color:rgb(29 78 216 / var(--tw-text-opacity, 1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153 / var(--tw-text-opacity, 1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-rose-500{--tw-text-opacity:1;color:rgb(244 63 94 / var(--tw-text-opacity, 1))}.text-rose-600{--tw-text-opacity:1;color:rgb(225 29 72 / var(--tw-text-opacity, 1))}.text-rose-800{--tw-text-opacity:1;color:rgb(159 18 57 / var(--tw-text-opacity, 1))}.text-rose-950{--tw-text-opacity:1;color:rgb(76 5 25 / var(--tw-text-opacity, 1))}.text-slate-200{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-slate-950{--tw-text-opacity:1;color:rgb(2 6 23 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.decoration-dotted{-webkit-text-decoration-style:dotted;text-decoration-style:dotted}.underline-offset-4{text-underline-offset:4px}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.ring-1{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.ring-slate-300{--tw-ring-opacity:1;--tw-ring-color:rgb(203 213 225 / var(--tw-ring-opacity, 1))}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.hover\:border-amber-500:hover{--tw-border-opacity:1;border-color:rgb(245 158 11 / var(--tw-border-opacity, 1))}.hover\:bg-amber-100:hover{--tw-bg-opacity:1;background-color:rgb(254 243 199 / var(--tw-bg-opacity, 1))}.hover\:bg-amber-400:hover{--tw-bg-opacity:1;background-color:rgb(251 191 36 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-500:hover{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-50:hover{--tw-bg-opacity:1;background-color:rgb(255 241 242 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-700:hover{--tw-bg-opacity:1;background-color:rgb(190 18 60 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-500:hover{--tw-bg-opacity:1;background-color:rgb(14 165 233 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-100:hover{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-50:hover{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-700:hover{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:text-amber-800:hover{--tw-text-opacity:1;color:rgb(146 64 14 / var(--tw-text-opacity, 1))}.hover\:text-rose-700:hover{--tw-text-opacity:1;color:rgb(190 18 60 / var(--tw-text-opacity, 1))}.hover\:text-slate-900:hover{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:underline:hover{-webkit-text-decoration-line:underline;text-decoration-line:underline}.focus\:border-amber-500:focus{--tw-border-opacity:1;border-color:rgb(245 158 11 / var(--tw-border-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-amber-500:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(245 158 11 / var(--tw-ring-opacity, 1))}.has-\[\:checked\]\:border-amber-500:has(:checked){--tw-border-opacity:1;border-color:rgb(245 158 11 / var(--tw-border-opacity, 1))}.has-\[\:checked\]\:bg-amber-50\/50:has(:checked){background-color:rgb(255 251 235 / 0.5)}@media (min-width: 640px){.sm\:col-span-3{grid-column:span 3 / span 3}.sm\:col-span-4{grid-column:span 4 / span 4}.sm\:col-span-5{grid-column:span 5 / span 5}.sm\:col-span-7{grid-column:span 7 / span 7}.sm\:col-span-9{grid-column:span 9 / span 9}.sm\:inline{display:inline}.sm\:inline-flex{display:inline-flex}.sm\:w-auto{width:auto}.sm\:flex-none{flex:none}.sm\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-start{align-items:flex-start}.sm\:items-center{align-items:center}.sm\:p-4{padding:1rem}.sm\:px-0{padding-left:0px;padding-right:0px}.sm\:text-right{text-align:right}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-\[13px\]{font-size:13px}.sm\:text-\[15px\]{font-size:15px}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}}@media (min-width: 768px){.md\:inline{display:inline}}@media (min-width: 1024px){.lg\:col-span-5{grid-column:span 5 / span 5}.lg\:col-span-7{grid-column:span 7 / span 7}.lg\:ml-0{margin-left:0px}.lg\:block{display:block}.lg\:hidden{display:none}.lg\:max-h-\[calc\(100vh-96px\)\]{max-height:calc(100vh - 96px)}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.lg\:gap-6{gap:1.5rem}.lg\:overflow-y-auto{overflow-y:auto}.lg\:p-0{padding:0px}.lg\:p-6{padding:1.5rem}.lg\:pr-2{padding-right:0.5rem}}</style></head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Toast / Message Box Notification (แทน alert()) -->
+  <div id="toast-container" class="no-print fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Confirmation / Reset Modal (แทน confirm()) -->
+  <div id="confirm-modal" class="no-print fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200 animate-fade-in">
+      <div class="flex items-center gap-3 text-amber-600 mb-3">
+        <div class="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
+          <i class="fa-solid fa-triangle-exclamation text-lg"></i>
+        </div>
+        <h3 id="modal-title" class="text-lg font-bold text-slate-800">ยืนยันการดำเนินการ</h3>
+      </div>
+      <p id="modal-message" class="text-sm text-slate-600 mb-6 leading-relaxed">คุณต้องการล้างข้อมูลทั้งหมดในแบบฟอร์มและเริ่มกรอกใหม่ใช่หรือไม่?</p>
+      <div class="flex justify-end gap-2">
+        <button id="modal-cancel-btn" type="button" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition">ยกเลิก</button>
+        <button id="modal-confirm-btn" type="button" class="px-4 py-2 rounded-xl text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 transition shadow-sm">ยืนยันล้างข้อมูล</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Bar -->
+  <header class="no-print bg-slate-900 text-white shadow-md sticky top-0 z-40 border-b border-slate-800">
+    <div class="max-w-[1600px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- Brand Title -->
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-amber-600 flex items-center justify-center text-slate-950 font-bold text-lg shadow-inner shrink-0">
+          HB
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight leading-tight">HIVE BIZ LIVING DEVELOPMENT</h1>
+            <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              E-Contract System
+            </span>
+          </div>
+          <p class="text-xs text-slate-400">ระบบจัดทำและลงนามสัญญาตัวแทนร่วม (Freelance Co-Agent) | LINE OA: <span class="text-emerald-400 font-medium">@hivebiz.co</span></p>
+        </div>
+      </div>
+
+      <!-- Mobile / Tablet View Mode Switcher -->
+      <div class="flex lg:hidden bg-slate-800 p-1 rounded-xl border border-slate-700 w-full sm:w-auto">
+        <button id="tab-form-btn" type="button" onclick="switchMobileView('form')" class="flex-1 sm:flex-none px-4 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 transition">
+          <i class="fa-solid fa-pen-to-square mr-1.5"></i>1. กรอกข้อมูล
+        </button>
+        <button id="tab-preview-btn" type="button" onclick="switchMobileView('preview')" class="flex-1 sm:flex-none px-4 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white transition">
+          <i class="fa-solid fa-file-contract mr-1.5"></i>2. ดูเอกสาร / พิมพ์ A4
+        </button>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="flex items-center gap-2 ml-auto lg:ml-0">
+        <button type="button" onclick="fillDemoData()" title="เติมข้อมูลตัวอย่างสมมติเพื่อทดสอบ" class="px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5">
+          <i class="fa-solid fa-wand-magic-sparkles text-amber-400"></i>
+          <span class="hidden md:inline">กรอกข้อมูลตัวอย่าง (ทดสอบ)</span>
+        </button>
+        <button type="button" onclick="copyLineSummary()" title="คัดลอกสรุปข้อมูลส่งเข้า LINE OA: @hivebiz.co" class="px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition shadow-sm flex items-center gap-1.5">
+          <i class="fa-brands fa-line text-sm"></i>
+          <span>คัดลอกส่ง LINE</span>
+        </button>
+        <button type="button" onclick="exportJSON()" title="ดาวน์โหลดไฟล์ข้อมูลสำรอง JSON" class="px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5">
+          <i class="fa-solid fa-download"></i>
+          <span class="hidden sm:inline">JSON</span>
+        </button>
+        <button type="button" onclick="downloadHTMLForDeploy()" title="ดาวน์โหลดไฟล์ index.html เพื่อนำไปอัปโหลดขึ้น Vercel" class="px-3 py-2 rounded-xl text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition shadow-sm flex items-center gap-1.5">
+          <i class="fa-solid fa-cloud-arrow-up"></i>
+          <span class="hidden md:inline">โหลดไฟล์ index.html</span>
+        </button>
+        <button type="button" onclick="handlePrintPDF()" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-md flex items-center gap-2">
+          <i class="fa-solid fa-print"></i>
+          <span>พิมพ์ / บันทึก PDF (A4)</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Dual-Pane Workspace -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-6 lg:p-6">
+
+    <!-- LEFT PANE: Interactive Form (5 Columns on Desktop) -->
+    <section id="form-wrapper" class="no-print lg:col-span-5 flex flex-col gap-5 p-4 lg:p-0 lg:max-h-[calc(100vh-96px)] lg:overflow-y-auto lg:pr-2">
+
+      <!-- Progress / Status Banner -->
+      <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200 flex items-center justify-between gap-3">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-amber-600 block">ขั้นตอนการทำสัญญาอิเล็กทรอนิกส์</span>
+          <h2 class="text-base font-bold text-slate-800">แบบฟอร์มลงทะเบียนตัวแทนร่วม (Co-Agent)</h2>
+        </div>
+        <div class="text-right">
+          <div id="completion-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200"><i class="fa-solid fa-circle-half-stroke"></i><span id="completion-text">กรอกข้อมูล 8%</span></div>
+        </div>
+      </div>
+
+      <!-- Card 1: วันที่ทำสัญญา & ข้อมูลฝ่ายที่ 2 (ผู้รับสัญญา) -->
+      <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div class="flex items-center gap-2.5">
+            <span class="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-bold">1</span>
+            <h3 class="font-bold text-slate-800 text-sm sm:text-base">ข้อมูลผู้รับสัญญา (ฝ่ายที่ 2)</h3>
+          </div>
+          <button type="button" onclick="askResetForm()" class="text-xs text-rose-600 hover:text-rose-700 font-medium flex items-center gap-1">
+            <i class="fa-solid fa-rotate-left"></i> ล้างฟอร์ม
+          </button>
+        </div>
+
+        <!-- วันที่ทำสัญญา -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">วันที่ทำสัญญา <span class="text-rose-500">*</span></label>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input type="date" id="input-date-picker" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-slate-50">
+            <input type="text" id="input-thai-date" placeholder="เช่น 29 ตุลาคม 2569" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500">
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">ระบบแปลงเป็นวันที่รูปแบบไทยให้อัตโนมัติ (สามารถแก้ไขข้อความได้)</p>
+        </div>
+
+        <!-- คำนำหน้า + ชื่อ - นามสกุล -->
+        <div class="grid grid-cols-12 gap-2.5">
+          <div class="col-span-4 sm:col-span-3">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">คำนำหน้า <span class="text-rose-500">*</span></label>
+            <select id="input-prefix" class="w-full px-2.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white">
+              <option value="นาย">นาย</option>
+              <option value="นาง">นาง</option>
+              <option value="นางสาว" selected="">นางสาว</option>
+              <option value="">ไม่ระบุ</option>
+            </select>
+          </div>
+          <div class="col-span-8 sm:col-span-9">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">ชื่อ - นามสกุล (ตามบัตรประชาชน) <span class="text-rose-500">*</span></label>
+            <input type="text" id="input-fullname" placeholder="เช่น นางสาวสมหญิง ตัวอย่างดี (หญิง)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+        </div>
+
+        <!-- ชื่อเล่น และ รหัสประจำตัวตัวแทน -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">ชื่อเล่น (ถ้ามี)</label>
+            <input type="text" id="input-nickname" placeholder="เช่น หญิง" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">รหัสประจำตัวตัวแทน <span class="text-rose-500">*</span></label>
+            <input type="text" id="input-agent-code" placeholder="เช่น HB690000" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm uppercase font-mono focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+        </div>
+
+        <!-- เลขประจำตัวประชาชน -->
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-xs font-semibold text-slate-700">เลขประจำตัวประชาชน 13 หลัก <span class="text-rose-500">*</span></label>
+            <span id="idcard-status" class="text-[11px] font-medium text-slate-400">กรอกตัวเลข 13 หลัก</span>
+          </div>
+          <input type="text" id="input-idcard" maxlength="17" inputmode="numeric" placeholder="0 0000 00000 00 0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500">
+        </div>
+
+        <!-- เบอร์โทรศัพท์ และ LINE ID -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">เบอร์โทรศัพท์ <span class="text-rose-500">*</span></label>
+            <input type="tel" id="input-phone" maxlength="12" placeholder="080-000-0000" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">LINE ID <span class="text-rose-500">*</span></label>
+            <input type="text" id="input-lineid" placeholder="เช่น sample_agent" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 2: รายละเอียดบัญชีรับเงินค่าตอบแทน & แนบหลักฐาน -->
+      <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200 space-y-4">
+        <div class="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+          <span class="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-bold">2</span>
+          <div>
+            <h3 class="font-bold text-slate-800 text-sm sm:text-base">รายละเอียดบัญชีรับเงินค่าตอบแทน</h3>
+            <p class="text-[11px] text-slate-500">ชื่อบัญชีต้องตรงกับชื่อผู้รับสัญญาตามบัตรประชาชนเท่านั้น</p>
+          </div>
+        </div>
+
+        <!-- ธนาคาร -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">ธนาคาร <span class="text-rose-500">*</span></label>
+          <select id="input-bank-select" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white">
+            <option value="">-- เลือกธนาคาร --</option>
+            <option value="กสิกรไทย จำกัด (มหาชน)">ธนาคารกสิกรไทย จำกัด (มหาชน) (KBANK)</option>
+            <option value="ไทยพาณิชย์ จำกัด (มหาชน)">ธนาคารไทยพาณิชย์ จำกัด (มหาชน) (SCB)</option>
+            <option value="กรุงไทย จำกัด (มหาชน)">ธนาคารกรุงไทย จำกัด (มหาชน) (KTB)</option>
+            <option value="กรุงเทพ จำกัด (มหาชน)">ธนาคารกรุงเทพ จำกัด (มหาชน) (BBL)</option>
+            <option value="กรุงศรีอยุธยา จำกัด (มหาชน)">ธนาคารกรุงศรีอยุธยา จำกัด (มหาชน) (BAY)</option>
+            <option value="ทหารไทยธนชาต จำกัด (มหาชน)">ธนาคารทหารไทยธนชาต จำกัด (มหาชน) (TTB)</option>
+            <option value="ออมสิน">ธนาคารออมสิน (GSB)</option>
+            <option value="อาคารสงเคราะห์">ธนาคารอาคารสงเคราะห์ (GHB)</option>
+            <option value="เพื่อการเกษตรและสหกรณ์การเกษตร">ธนาคารเพื่อการเกษตรและสหกรณ์การเกษตร (ธ.ก.ส.)</option>
+            <option value="ยูโอบี จำกัด (มหาชน)">ธนาคารยูโอบี จำกัด (มหาชน) (UOB)</option>
+            <option value="เกียรตินาคินภัทร จำกัด (มหาชน)">ธนาคารเกียรตินาคินภัทร จำกัด (มหาชน) (KKP)</option>
+            <option value="ซีไอเอ็มบี ไทย จำกัด (มหาชน)">ธนาคารซีไอเอ็มบี ไทย จำกัด (มหาชน) (CIMB)</option>
+            <option value="OTHER">อื่นๆ (ระบุชื่อธนาคารเอง)</option>
+          </select>
+          <input type="text" id="input-bank-custom" placeholder="ระบุชื่อธนาคาร..." class="hidden mt-2 w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+        </div>
+
+        <!-- สาขา & เลขที่บัญชี -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">สาขา <span class="text-rose-500">*</span></label>
+            <input type="text" id="input-bank-branch" placeholder="เช่น สาขาตัวอย่าง" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">เลขที่บัญชีธนาคาร <span class="text-rose-500">*</span></label>
+            <input type="text" id="input-bank-account" placeholder="เช่น 000-0-00000-0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+        </div>
+
+        <!-- ชื่อบัญชีธนาคาร -->
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-xs font-semibold text-slate-700">ชื่อบัญชีธนาคาร <span class="text-rose-500">*</span></label>
+            <button type="button" onclick="copyNameToBankAccount()" class="text-[11px] font-semibold text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100 px-2.5 py-0.5 rounded-lg border border-amber-200 transition">
+              <i class="fa-solid fa-copy mr-1"></i>คัดลอกจากชื่อ-นามสกุล
+            </button>
+          </div>
+          <input type="text" id="input-bank-holder" placeholder="เช่น น.ส.สมหญิง ตัวอย่างดี" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+          <div class="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-700 bg-amber-50/80 p-2 rounded-lg border border-amber-200/70">
+            <i class="fa-solid fa-circle-info mt-0.5 shrink-0"></i>
+            <span>คำเตือน: ชื่อบัญชีธนาคารต้องตรงกับชื่อ-นามสกุลผู้รับสัญญาตามบัตรประชาชน เพื่อใช้ในการหักภาษี ณ ที่จ่าย 3%</span>
+          </div>
+        </div>
+
+        <!-- อัปโหลดแนบหลักฐาน Book Bank & บัตรประชาชน -->
+        <div class="space-y-3 pt-1">
+          <label class="block text-xs font-semibold text-slate-700">เอกสารแนบหลักฐานประกอบสัญญา</label>
+
+          <!-- Book Bank Upload -->
+          <div class="border-2 border-dashed border-slate-300 hover:border-amber-500 rounded-xl p-3.5 transition bg-slate-50/70">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <i class="fa-solid fa-book-open"></i>
+                </div>
+                <div>
+                  <p class="text-xs font-bold text-slate-800">สำเนา / ภาพถ่ายหน้าสมุดบัญชีธนาคาร (Book bank) <span class="text-rose-500">*</span></p>
+                  <p class="text-[11px] text-slate-500">รองรับไฟล์ภาพ JPG, PNG (จะแสดงในภาคผนวกท้ายเอกสาร)</p>
+                </div>
+              </div>
+              <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 transition">
+                <i class="fa-solid fa-upload mr-1"></i>เลือกไฟล์
+                <input type="file" id="upload-bookbank" accept="image/*" class="hidden" onchange="handleFileUpload(event, 'bookbank')">
+              </label>
+            </div>
+            <!-- Preview Bookbank Thumbnail -->
+            <div id="preview-bookbank-box" class="hidden mt-3 pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 overflow-hidden">
+                <img id="thumb-bookbank" src="" alt="Book bank preview" class="w-16 h-11 object-cover rounded-lg border border-slate-300 shrink-0">
+                <div class="truncate">
+                  <p id="name-bookbank" class="text-xs font-medium text-slate-700 truncate">bookbank.jpg</p>
+                  <span class="inline-flex items-center text-[11px] text-emerald-600 font-semibold"><i class="fa-solid fa-circle-check mr-1"></i>แนบหลักฐานเรียบร้อย</span>
+                </div>
+              </div>
+              <button type="button" onclick="removeUploadedFile('bookbank')" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-xs" title="ลบไฟล์">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- ID Card Upload (Optional but supported) -->
+          <div class="border border-slate-200 rounded-xl p-3.5 bg-slate-50/40">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                  <i class="fa-solid fa-id-card"></i>
+                </div>
+                <div>
+                  <p class="text-xs font-bold text-slate-800">สำเนา / ภาพถ่ายบัตรประชาชน (ถ้ามี)</p>
+                  <p class="text-[11px] text-slate-500">ใช้สำหรับยืนยันตัวตน (PDPA คุ้มครองข้อมูลส่วนบุคคล)</p>
+                </div>
+              </div>
+              <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold shrink-0 transition">
+                <i class="fa-solid fa-upload mr-1"></i>เลือกไฟล์
+                <input type="file" id="upload-idcard" accept="image/*" class="hidden" onchange="handleFileUpload(event, 'idcard')">
+              </label>
+            </div>
+            <div id="preview-idcard-box" class="hidden mt-3 pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 overflow-hidden">
+                <img id="thumb-idcard" src="" alt="ID card preview" class="w-16 h-11 object-cover rounded-lg border border-slate-300 shrink-0">
+                <div class="truncate">
+                  <p id="name-idcard" class="text-xs font-medium text-slate-700 truncate">idcard.jpg</p>
+                  <span class="inline-flex items-center text-[11px] text-blue-600 font-semibold"><i class="fa-solid fa-circle-check mr-1"></i>แนบเอกสารยืนยันตัวตนแล้ว</span>
+                </div>
+              </div>
+              <button type="button" onclick="removeUploadedFile('idcard')" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-xs" title="ลบไฟล์">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Manual checkbox override for Book Bank status -->
+          <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-100/80 cursor-pointer select-none">
+            <input type="checkbox" id="check-bookbank-attached" class="w-4 h-4 rounded text-amber-600 focus:ring-amber-500">
+            <span class="text-xs font-medium text-slate-700">ยืนยันการแนบสำเนา / ภาพถ่ายหน้าสมุดบัญชีธนาคาร (Book bank) เรียบร้อย</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Card 3: ระบบลงนามอิเล็กทรอนิกส์ (E-Signature Pad) -->
+      <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div class="flex items-center gap-2.5">
+            <span class="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-bold">3</span>
+            <div>
+              <h3 class="font-bold text-slate-800 text-sm sm:text-base">ลงลายมือชื่ออิเล็กทรอนิกส์ (E-Signature)</h3>
+              <p class="text-[11px] text-slate-500">มีผลผูกพันตาม พ.ร.บ.ว่าด้วยธุรกรรมทางอิเล็กทรอนิกส์ พ.ศ. 2544</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode Tabs for Agent Signature -->
+        <div class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+          <button type="button" id="sig-mode-draw" onclick="setAgentSigMode('draw')" class="py-2 px-2 rounded-lg text-xs font-bold bg-white text-slate-900 shadow-xs transition">
+            <i class="fa-solid fa-signature mr-1"></i>วาดลายเซ็น
+          </button>
+          <button type="button" id="sig-mode-type" onclick="setAgentSigMode('type')" class="py-2 px-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition">
+            <i class="fa-solid fa-font mr-1"></i>พิมพ์ชื่อเซ็น
+          </button>
+          <button type="button" id="sig-mode-upload" onclick="setAgentSigMode('upload')" class="py-2 px-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition">
+            <i class="fa-solid fa-image mr-1"></i>อัปโหลดรูป
+          </button>
+        </div>
+
+        <!-- Mode 1: Canvas Draw -->
+        <div id="agent-sig-draw-panel" class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] text-slate-500">ใช้นิ้วหรือเมาส์เซ็นชื่อในกรอบด้านล่าง</span>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="setPenColor('#0f172a')" class="w-5 h-5 rounded-full bg-slate-900 border-2 border-white ring-1 ring-slate-300" title="หมึกสีดำ"></button>
+              <button type="button" onclick="setPenColor('#1d4ed8')" class="w-5 h-5 rounded-full bg-blue-700 border-2 border-white ring-1 ring-slate-300" title="หมึกสีน้ำเงิน"></button>
+              <button type="button" onclick="clearAgentCanvas()" class="text-xs font-semibold text-rose-600 hover:text-rose-700 px-2 py-1 rounded-lg hover:bg-rose-50 transition">
+                <i class="fa-solid fa-eraser mr-1"></i>ล้างลายเซ็น
+              </button>
+            </div>
+          </div>
+          <div class="border-2 border-slate-300 rounded-xl overflow-hidden bg-white relative">
+            <canvas id="agent-signature-canvas" class="sig-canvas w-full h-36 block" width="1726" height="288"></canvas>
+            <div id="canvas-placeholder" class="pointer-events-none absolute inset-0 flex items-center justify-center text-slate-300 text-sm select-none">
+              ลงลายมือชื่อผู้รับสัญญาที่นี่
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode 2: Typed Signature -->
+        <div id="agent-sig-type-panel" class="hidden space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">พิมพ์ข้อความลายเซ็น (ภาษาอังกฤษหรือภาษาไทย)</label>
+            <input type="text" id="input-typed-sig" placeholder="เช่น Somying T. หรือ สมหญิง ตัวอย่างดี" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="cursor-pointer border rounded-xl p-2.5 text-center has-[:checked]:border-amber-500 has-[:checked]:bg-amber-50/50">
+              <input type="radio" name="sig-font" value="signature-script-1" checked="" class="sr-only" onchange="updateDocumentPreview()">
+              <span class="signature-script-1 text-2xl text-slate-800 block">Signature Style 1</span>
+            </label>
+            <label class="cursor-pointer border rounded-xl p-2.5 text-center has-[:checked]:border-amber-500 has-[:checked]:bg-amber-50/50">
+              <input type="radio" name="sig-font" value="signature-script-2" class="sr-only" onchange="updateDocumentPreview()">
+              <span class="signature-script-2 text-2xl text-slate-800 block">Signature Style 2</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Mode 3: Upload Signature Image -->
+        <div id="agent-sig-upload-panel" class="hidden space-y-2">
+          <label class="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-amber-500 rounded-xl p-5 cursor-pointer bg-slate-50 transition">
+            <i class="fa-solid fa-cloud-arrow-up text-2xl text-slate-400 mb-1"></i>
+            <span class="text-xs font-semibold text-slate-700">คลิกเพื่อเลือกรูปลายเซ็น (พื้นหลังโปร่งใส PNG / JPG)</span>
+            <input type="file" id="upload-agent-sig" accept="image/*" class="hidden" onchange="handleSignatureUpload(event, 'agent')">
+          </label>
+        </div>
+
+        <!-- Consent Checkbox (PDPA / NDA / E-Sign) -->
+        <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200">
+          <label class="flex items-start gap-2.5 cursor-pointer select-none">
+            <input type="checkbox" id="check-consent" class="mt-0.5 w-4 h-4 rounded text-amber-600 focus:ring-amber-500 shrink-0">
+            <span class="text-xs text-slate-800 leading-relaxed">
+              ข้าพเจ้าได้อ่านและเข้าใจข้อความใน <strong>สัญญาข้อตกลงตัวแทนร่วม (Freelance Co-Agent) ข้อ 1 ถึง ข้อ 6.5</strong> รวมถึงเงื่อนไขเรื่องสัดส่วนค่าตอบแทน (40% / 50:50), ข้อห้ามรับเงินเข้าบัญชีส่วนตัว, ข้อห้ามดึงฐานข้อมูล (Non-Solicitation 1 ปี) และมาตรการคุ้มครองข้อมูลส่วนบุคคล (PDPA) โดยละเอียดแล้ว และยินยอมลงลายมือชื่ออิเล็กทรอนิกส์ให้มีผลผูกพันตามกฎหมายทุกประการ
+            </span>
+          </label>
+        </div>
+
+        <!-- Optional: Admin / Company Director E-Signature Toggle -->
+        <div class="border-t border-slate-100 pt-3">
+          <button type="button" onclick="toggleCompanySignPanel()" class="w-full flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 py-1.5 px-2 rounded-lg hover:bg-slate-50 transition">
+            <span><i class="fa-solid fa-building-shield mr-1.5 text-slate-500"></i>ส่วนลงนามฝั่งบริษัท (สำหรับกรรมการ / ผู้มีอำนาจลงนาม)</span>
+            <i id="company-panel-chevron" class="fa-solid fa-chevron-down transition-transform"></i>
+          </button>
+
+          <div id="company-sign-panel" class="hidden mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <p class="text-[11px] text-slate-500">ค่าเริ่มต้นสามารถเว้นว่างไว้เพื่อให้กรรมการลงนามภายหลัง หรือกรอก/แนบลายเซ็นกรรมการได้ที่นี่</p>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">พิมพ์ลายเซ็นกรรมการ / ตัวแทนผู้มีอำนาจ</label>
+              <input type="text" id="input-company-typed-sig" placeholder="เช่น ผู้มีอำนาจลงนาม (หรือเว้นว่าง)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">ชื่อในวงเล็บใต้ลายเซ็นบริษัท</label>
+              <input type="text" id="input-company-signer-title" value="กรรมการ / ตัวแทนผู้มีอำนาจ" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold text-slate-700">
+                <i class="fa-solid fa-image mr-1"></i>แนบภาพลายเซ็นบริษัท
+                <input type="file" id="upload-company-sig" accept="image/*" class="hidden" onchange="handleSignatureUpload(event, 'company')">
+              </label>
+              <button type="button" onclick="clearCompanySignature()" class="text-xs text-rose-600 hover:underline">ล้างลายเซ็นบริษัท</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Action CTA inside Form -->
+        <div class="pt-2 flex flex-col sm:flex-row gap-2.5">
+          <button type="button" onclick="validateAndFinalize()" class="flex-1 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-md transition flex items-center justify-center gap-2">
+            <i class="fa-solid fa-file-circle-check text-amber-400"></i>
+            <span>ตรวจสอบความถูกต้อง &amp; บันทึก PDF</span>
+          </button>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- RIGHT PANE: Live A4 Official Contract Document Preview (7 Columns on Desktop) -->
+    <section id="preview-wrapper" class="hidden lg:block lg:col-span-7 lg:max-h-[calc(100vh-96px)] lg:overflow-y-auto p-4 lg:p-0 lg:pr-2">
+
+      <!-- Preview Toolbar Banner -->
+      <div class="no-print max-w-[210mm] mx-auto mb-3 bg-slate-800 text-slate-200 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span>ตัวอย่างเอกสารสัญญาฉบับจริง (ขนาดมาตรฐาน A4 พร้อมลงนามคู่)</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <span id="doc-ref-display" class="font-mono text-amber-300">REF: HB-COAG-2569</span>
+        </div>
+      </div>
+
+      <!-- OFFICIAL A4 PAPER SHEET -->
+      <article id="contract-document" class="a4-sheet">
+
+        <!-- Document Header (เลียนแบบโครงสร้างหัวกระดาษในไฟล์ ข้อตกลงการทำงาน (ลงนามคู่).pdf) -->
+        <header class="border-b-2 border-slate-900 pb-3 mb-4">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+            <div>
+              <h1 class="text-lg sm:text-xl font-bold text-slate-950 tracking-tight">
+                บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด
+              </h1>
+              <p class="text-xs font-semibold text-slate-600">
+                ฝ่ายบริหารทรัพยากรบุคคล (Human Resources Department)
+              </p>
+              <p class="text-xs text-slate-700 mt-0.5">
+                ทำที่ บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด (LINE OA: <span class="font-semibold">@hivebiz.co</span>)
+              </p>
+            </div>
+            <div class="sm:text-right shrink-0">
+              <span class="inline-block px-2.5 py-1 bg-slate-900 text-white text-[11px] font-bold tracking-wide rounded">
+                FREELANCE CO-AGENT
+              </span>
+              <p class="text-xs text-slate-600 mt-1">
+                เลขที่อ้างอิง: <span id="doc-ref-header" class="font-mono font-semibold text-slate-900">HB-COAG-2569</span>
+              </p>
+            </div>
+          </div>
+
+          <div class="mt-3 pt-2.5 border-t border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-1 bg-slate-50 px-3 py-2 rounded">
+            <div class="font-bold text-sm sm:text-[15px] text-slate-950">
+              สัญญาข้อตกลงตัวแทนร่วม (FREELANCE CO-AGENT / PDPA / NDA / E-SIGN)
+            </div>
+            <div class="text-xs sm:text-[13px] text-slate-800 shrink-0">
+              <span class="font-semibold">วันที่ทำสัญญา:</span>
+              <span id="doc-date" class="font-bold text-slate-950 underline decoration-dotted underline-offset-4 ml-1">11 ธันวาคม 2569</span>
+            </div>
+          </div>
+        </header>
+
+        <!-- ระหว่างคู่สัญญาตกลงว่า (กล่องข้อมูลคู่สัญญาและบัญชีธนาคาร) -->
+        <section class="mb-4">
+          <p class="font-bold text-slate-900 mb-2">ระหว่างคู่สัญญาตกลงว่า</p>
+
+          <div class="border border-slate-400 rounded-md overflow-hidden text-[13px]">
+            <!-- ฝ่ายที่ 1 -->
+            <div class="grid grid-cols-12 border-b border-slate-300 bg-slate-50/70">
+              <div class="col-span-4 sm:col-span-3 p-2 font-bold text-slate-900 border-r border-slate-300">
+                ฝ่ายที่ 1 (บริษัท) :
+              </div>
+              <div class="col-span-8 sm:col-span-9 p-2 text-slate-900">
+                <span class="font-bold">บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด</span> (ซึ่งต่อไปนี้เรียกว่า <span class="font-semibold">“บริษัท”</span>)
+              </div>
+            </div>
+
+            <!-- ฝ่ายที่ 2 -->
+            <div class="grid grid-cols-12 border-b border-slate-300">
+              <div class="col-span-4 sm:col-span-3 p-2 font-bold text-slate-900 border-r border-slate-300 bg-slate-50/70">
+                ฝ่ายที่ 2 (ผู้รับสัญญา) :
+              </div>
+              <div class="col-span-8 sm:col-span-9 p-2 space-y-1.5">
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-1">
+                  <div class="sm:col-span-7">
+                    <span class="font-semibold text-slate-700">ชื่อ – นามสกุล:</span>
+                    <span id="doc-fullname" class="font-bold text-slate-950 ml-1">........................................................</span>
+                  </div>
+                  <div class="sm:col-span-5">
+                    <span class="font-semibold text-slate-700">รหัสประจำตัวตัวแทน:</span>
+                    <span id="doc-agent-code" class="font-mono font-bold text-slate-950 ml-1">........................</span>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-1">
+                  <div class="sm:col-span-5">
+                    <span class="font-semibold text-slate-700">เลขประจำตัวประชาชน:</span>
+                    <span id="doc-idcard" class="font-mono font-semibold text-slate-950 ml-1">.............................</span>
+                  </div>
+                  <div class="sm:col-span-4">
+                    <span class="font-semibold text-slate-700">เบอร์โทรศัพท์:</span>
+                    <span id="doc-phone" class="font-mono font-semibold text-slate-950 ml-1">...................</span>
+                  </div>
+                  <div class="sm:col-span-3">
+                    <span class="font-semibold text-slate-700">LINE ID:</span>
+                    <span id="doc-lineid" class="font-semibold text-slate-950 ml-1">................</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- รายละเอียดบัญชีรับเงินค่าตอบแทน -->
+            <div class="grid grid-cols-12">
+              <div class="col-span-4 sm:col-span-3 p-2 font-bold text-slate-900 border-r border-slate-300 bg-slate-50/70">
+                รายละเอียดบัญชีรับเงินค่าตอบแทนของผู้รับสัญญา :
+              </div>
+              <div class="col-span-8 sm:col-span-9 p-2 space-y-1.5">
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-1">
+                  <div class="sm:col-span-7">
+                    <span class="font-semibold text-slate-700">ธนาคาร:</span>
+                    <span id="doc-bank-name" class="font-bold text-slate-950 ml-1">........................................................</span>
+                  </div>
+                  <div class="sm:col-span-5">
+                    <span class="font-semibold text-slate-700">สาขา:</span>
+                    <span id="doc-bank-branch" class="font-semibold text-slate-950 ml-1">....................................</span>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-1">
+                  <div class="sm:col-span-5">
+                    <span class="font-semibold text-slate-700">เลขที่บัญชีธนาคาร:</span>
+                    <span id="doc-bank-account" class="font-mono font-bold text-slate-950 ml-1">............................</span>
+                  </div>
+                  <div class="sm:col-span-7">
+                    <span class="font-semibold text-slate-700">ชื่อบัญชีธนาคาร:</span>
+                    <span id="doc-bank-holder" class="font-bold text-slate-950 ml-1">........................................</span>
+                  </div>
+                </div>
+                <div class="pt-0.5 text-slate-800">
+                  <span class="font-semibold text-slate-700">เอกสารแนบหลักฐาน:</span>
+                  <span id="doc-bookbank-status" class="font-mono font-bold text-slate-950 ml-1">[   ]</span>
+                  <span>แนบสำเนา / ภาพถ่ายหน้าสมุดบัญชีธนาคาร (Book bank) เรียบร้อย</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- เนื้อหาข้อตกลงครบถ้วน ข้อ 1 ถึง ข้อ 6.5 ตามไฟล์ ร่างสัญญาข้อตกลง AG.docx -->
+        <section class="space-y-3 text-justify text-slate-900">
+
+          <!-- ข้อ 1 -->
+          <div>
+            <h2 class="font-bold text-slate-950">ข้อ 1. วัตถุประสงค์ สภาพการทำงาน และระยะเวลา</h2>
+            <div class="pl-3 space-y-1 mt-0.5">
+              <p><span class="font-bold">1.1 วัตถุประสงค์:</span> บริษัทตกลงให้ผู้รับสัญญาเข้ามาร่วมดำเนินงานในลักษณะตัวแทนร่วม (Freelance Co-Agent) ภายใต้สังกัดและการดูแลของบริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด เพื่อทำหน้าที่จัดหาผู้เช่าหรือผู้ซื้ออสังหาริมทรัพย์ตามที่ได้รับมอบหมาย</p>
+              <p><span class="font-bold">1.2 รูปแบบสภาพการทำงาน:</span> สัญญานี้เป็นสัญญาปฏิบัติงานนอกสถานที่ 100% (Work From Home / Remote Work) ผู้รับสัญญามีอิสระในการบริหารจัดการเวลา สถานที่ และวิธีการทำงานด้วยตนเอง โดยไม่อยู่ภายใต้การบังคับบัญชา ตารางเวลาทำงาน หรือกฎระเบียบของพนักงานประจำของบริษัทและสัญญานี้ไม่ถือเป็นสัญญาจ้างแรงงาน</p>
+              <p><span class="font-bold">1.3 ระยะเวลาสัญญา:</span> สัญญานี้มีผลบังคับใช้นับแต่วันที่ลงนามเป็นต้นไป โดยไม่มีกำหนดระยะเวลาสิ้นสุด จนกว่าคู่สัญญาฝ่ายใดฝ่ายหนึ่งจะบอกเลิกสัญญาตามเงื่อนไขที่ระบุในข้อ 6</p>
+            </div>
+          </div>
+
+          <!-- ข้อ 2 -->
+          <div>
+            <h2 class="font-bold text-slate-950">ข้อ 2. โครงสร้างค่าตอบแทน รอบการจ่ายเงิน และเงื่อนไขการคืนเงิน</h2>
+            <div class="pl-3 space-y-1 mt-0.5">
+              <p><span class="font-bold">2.1 สัดส่วนค่าตอบแทน:</span> คู่สัญญาทั้งสองฝ่ายตกลงแบ่งปันค่าตอบแทน (Commission) จากยอดเงินค่าตอบแทนสุทธิ (หลังหักค่าใช้จ่ายส่วนกลางที่ตกลงกัน หากมี) ที่บริษัทได้รับชำระจริงจากเจ้าของทรัพย์สินหรือผู้รับบริการ ตามประเภทและบทบาทการปฏิบัติงาน ดังนี้:</p>
+              <div class="pl-4 space-y-1">
+                <p><span class="font-bold">2.1.1 กรณีปฏิบัติงานรูปแบบออนไลน์ (Online Agent): สัดส่วน 40%</span> หากผู้รับสัญญาปฏิบัติงานในรูปแบบออนไลน์ (ทำการตลาด หาลูกค้า และส่งต่อลูกค้าให้ทีมภาคสนามของบริษัทดำเนินการเปิดห้องและปิดการขาย/เช่าแทน) ผู้รับสัญญาจะได้รับส่วนแบ่งค่าตอบแทนในอัตรา 40% ของยอดค่าคอมมิชชันสุทธิ</p>
+                <p><span class="font-bold">2.1.2 กรณีทำงานร่วมกันแบบครบวงจร (Co-work): สัดส่วน 50 : 50</span> หากผู้รับสัญญาปฏิบัติงานร่วมกับทีมภาคสนามของบริษัทตั้งแต่ต้นจนจบกระบวนการ โดยรับผิดชอบการนัดหมายและพาลูกค้าเข้าชมทรัพย์สินจริง (ออกภาคสนาม) เจรจาต่อรอง รวมถึงดำเนินการจัดทำและติดตามเอกสารสัญญาจนเสร็จสิ้นกระบวนการส่งมอบ ให้แบ่งปันยอดค่าคอมมิชชันสุทธิระหว่าง บริษัท 50% และ ผู้รับสัญญา 50% (เช่น ยอดค่าคอมมิชชันสุทธิ 10,000 บาท บริษัทได้รับ 5,000 บาท และผู้รับสัญญาได้รับ 5,000 บาท)</p>
+              </div>
+              <p><span class="font-bold">2.2 รอบการจ่ายเงินและการส่งมอบงาน:</span></p>
+              <div class="pl-4 space-y-1">
+                <p><span class="font-bold">2.2.1 การส่งมอบงาน:</span> ผู้รับสัญญา ต้องส่งมอบเอกสารสัญญาเช่า/ซื้อ-ขาย, เอกสารยืนยันตัวตนของคู่สัญญา และหลักฐานการชำระเงิน พร้อมทั้งเคลียร์งานเป็นรายเคส (ต่องาน) ทันทีที่ดำเนินการเสร็จสิ้น</p>
+                <p><span class="font-bold">2.2.2 การตัดรอบและเคลียร์จ่ายเงิน:</span> บริษัทจะทำการตัดรอบคำนวณและโอนจ่ายค่าตอบแทนเข้าบัญชีของผู้รับสัญญาในทุกวันศุกร์ ก่อนเวลา 18:00 น. สำหรับเคสที่ผู้รับสัญญาได้จัดส่งเอกสารและเคลียร์งานครบถ้วนเรียบร้อยแล้ว ภายในวันพฤหัสบดี เวลา 18:00 น. และเป็นเคสที่บริษัทได้รับชำระค่าตอบแทนจากเจ้าของทรัพย์สินหรือคู่สัญญาแล้วเท่านั้น (หากจัดส่งเอกสารหรือเคลียร์งานหลังเวลาที่กำหนด จะนำไปตัดจ่ายในรอบวันศุกร์ถัดไป)</p>
+              </div>
+              <p><span class="font-bold">2.3 การหักภาษี ณ ที่จ่าย:</span> บริษัทจะทำการหักภาษี ณ ที่จ่ายในอัตราร้อยละ 3 จากค่าตอบแทนที่จ่ายให้แก่ผู้รับสัญญาในแต่ละรอบจ่าย ตามที่กฎหมายกำหนด</p>
+              <p><span class="font-bold">2.4 เงื่อนไขการคืนค่าตอบแทน (ถ้ามี):</span> ในกรณีที่มีการยกเลิกสัญญา หรือมีเหตุที่บริษัทต้องทำการคืนเงินค่าตอบแทน (Commission) ให้แก่เจ้าของทรัพย์สินหรือคู่สัญญาไม่ว่าด้วยเหตุใดๆ ผู้รับสัญญาตกลงและยินยอมที่จะคืนเงินค่าตอบแทนตามสัดส่วนที่ตนได้รับไปแล้วนั้น คืนให้แก่บริษัทภายใน 7 วัน นับแต่วันที่ได้รับแจ้งจากบริษัท</p>
+            </div>
+          </div>
+
+          <!-- ข้อ 3 -->
+          <div>
+            <h2 class="font-bold text-slate-950">ข้อ 3. ค่าใช้จ่ายในการดำเนินงาน</h2>
+            <div class="pl-3 mt-0.5">
+              <p><span class="font-bold">3.1 ความรับผิดชอบค่าใช้จ่าย:</span> ค่าใช้จ่ายทุกชนิดที่เกิดขึ้นจากการดำเนินงานของผู้รับสัญญา เช่น ค่าการตลาด ค่าสื่อโฆษณา ค่าเดินทาง ค่าน้ำมัน ค่าโทรศัพท์ ค่าประสานงาน หรือค่าใช้จ่ายอื่นใดในการจัดหาลูกค้า ให้อยู่ในความรับผิดชอบของผู้รับสัญญาแต่เพียงผู้เดียว บริษัทไม่ต้องร่วมรับผิดชอบในค่าใช้จ่ายดังกล่าวไม่ว่ากรณีใดๆ</p>
+            </div>
+          </div>
+
+          <!-- ข้อ 4 -->
+          <div>
+            <h2 class="font-bold text-slate-950">ข้อ 4. ข้อกำหนดการทำสัญญาเช่า ข้อห้ามการรับเงิน และขอบเขตการนำเสนอทรัพย์สิน</h2>
+            <div class="pl-3 space-y-1 mt-0.5">
+              <p><span class="font-bold">4.1 การดูแลและจัดทำสัญญาเช่า:</span> บริษัทจะเป็นผู้ดูแล จัดทำ และรับผิดชอบเอกสารสัญญาเช่าหรือสัญญาซื้อขายทั้งหมดแต่เพียงผู้เดียว ผู้รับสัญญาไม่มีสิทธิจัดทำ ร่าง แก้ไข หรือเปลี่ยนแปลงข้อความในสัญญาเช่าเองโดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษรจากบริษัท</p>
+              <p><span class="font-bold">4.2 ข้อห้ามเด็ดขาดเรื่องการรับเงินส่วนตัว:</span> ผู้รับสัญญา ไม่อนุญาตให้รับเงินมัดจำ เงินจอง เงินประกัน ค่าเช่า หรือเงินค่าตอบแทนใดๆ เข้าบัญชีส่วนตัวโดยเด็ดขาด เงินธุรกรรมทั้งหมดที่เกี่ยวข้องกับการเช่าและการซื้อขาย ต้องโอนตรงเข้าบัญชีของ บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด เท่านั้น หากฝ่าฝืนบริษัทถือว่าเป็นการทุจริตและผิดสัญญาในสาระสำคัญทันที</p>
+              <p><span class="font-bold">4.3 ข้อห้ามการทุจริตและประพฤติมิชอบ:</span> ห้ามผู้รับสัญญากระทำการทุจริตไม่ว่าในรูปแบบใด เช่น การบวกราคาค่าเช่าหรือราคาขายเกินกว่าที่เจ้าของทรัพย์สินกำหนดโดยไม่แจ้งบริษัท การเรียกเก็บค่าบริการแอบแฝงจากลูกค้า การปลอมแปลงเอกสารหรือหลักฐานการชำระเงิน การแจ้งข้อมูลอันเป็นเท็จเพื่อเบิกค่าตอบแทน หรือการสมคบคิดกับบุคคลภายนอกเพื่อทำให้บริษัทเสียผลประโยชน์ หากฝ่าฝืนถือเป็นการทุจริตอย่างร้ายแรง บริษัทมีสิทธิยกเลิกสัญญา ริบค่าตอบแทนที่ค้างจ่ายทั้งหมด และดำเนินคดีทั้งทางแพ่งและอาญาจนถึงที่สุด</p>
+              <p><span class="font-bold">4.4 ขอบเขตการทำการตลาดและการนำเสนอทรัพย์สิน:</span></p>
+              <div class="pl-4 space-y-1">
+                <p><span class="font-bold">ทรัพย์สินประเภท Shop (ยูนิตร้านค้า):</span> ห้ามผู้รับสัญญานำรายการทรัพย์สินประเภท Shop ของบริษัท (ทรัพย์ที่ตั้งอยู่ ณ สำนักงานสาขาของบริษัททุกสาขา) ไปทำการตลาด ประกาศโพสต์ หรือจัดหาผู้เช่า/ผู้ซื้อเองโดยเด็ดขาด เว้นแต่จะได้รับมอบหมายหรือความยินยอมเป็นลายลักษณ์อักษรจากบริษัทเป็นรายกรณี</p>
+                <p><span class="font-bold">ทรัพย์สินอื่นๆ ในสต็อกของบริษัท:</span> ผู้รับสัญญาสามารถตรวจสอบสต็อกและนำรายการทรัพย์สินประเภทอื่นๆ ของบริษัทไปทำการตลาดและนำเสนอได้ทันที โดย ต้องติดต่อประสานงานและตรวจสอบข้อมูลผ่านช่องทาง Official LINE: @hivebiz.co เท่านั้น</p>
+              </div>
+              <p><span class="font-bold">4.5 ข้อห้ามการแอบอ้างสิทธิ:</span> ห้ามผู้รับสัญญาใช้ตรายาง นามบัตร อ้างสิทธิ หรือลงนามในนิติกรรมใดๆ ในนามของบริษัท เว้นแต่จะได้รับใบมอบอำนาจเป็นลายลักษณ์อักษรเฉพาะรายการจากบริษัท</p>
+            </div>
+          </div>
+
+          <!-- ข้อ 5 -->
+          <div>
+            <h2 class="font-bold text-slate-950">ข้อ 5. มาตรการรักษาความปลอดภัยข้อมูลส่วนบุคคล (PDPA) ความลับ และการคุ้มครองฐานข้อมูล</h2>
+            <div class="pl-3 space-y-1 mt-0.5">
+              <p><span class="font-bold">5.1 การรักษาความลับและข้อมูลส่วนบุคคล:</span> ผู้รับสัญญาตกลงจะรักษาข้อมูลลับ ข้อมูลลูกค้า ฐานข้อมูลเจ้าของทรัพย์สิน (Owner) และข้อมูลทางธุรกิจของบริษัทไว้เป็นความลับสูงสุด ห้ามนำไปใช้ประโยชน์ส่วนตัวหรือเปิดเผยแก่บุคคลภายนอกโดยเด็ดขาด</p>
+              <p><span class="font-bold">5.2 ข้อห้ามการดึงฐานข้อมูลและการติดต่อทำนิติกรรมนอกระบบ (Non-Solicitation &amp; Anti-Circumvention):</span> ห้ามผู้รับสัญญานำรายชื่อลูกค้า (Lead) ข้อมูลเจ้าของทรัพย์สิน (Owner) หรือรายการทรัพย์สินที่ได้รับทราบจากระบบและการประสานงานของบริษัท ไปติดต่อเสนอขาย/ให้เช่าโดยตรง แนะนำให้คู่สัญญาทำนิติกรรมกันเองนอกระบบ หรือส่งต่อข้อมูลดังกล่าวให้แก่บุคคลภายนอกและตัวแทนบริษัทอื่น เพื่อหลีกเลี่ยงการจ่ายค่าตอบแทนแก่บริษัท โดยข้อห้ามนี้ให้มีผลบังคับใช้ทั้งในระหว่างระยะเวลาของข้อตกลงนี้ และต่อเนื่องไปอีกเป็นระยะเวลา 1 ปี นับแต่วันที่ข้อตกลงสิ้นสุดลง หากฝ่าฝืนผู้รับสัญญายินยอมชดใช้ค่าเสียหายเทียบเท่าอัตราค่าคอมมิชชันเต็มจำนวน (100%) ของมูลค่าดีลนั้นให้แก่บริษัททันที</p>
+              <p><span class="font-bold">5.3 การบริหารจัดการรูปภาพและเอกสารในโทรศัพท์:</span> ผู้รับสัญญาต้องลบรูปภาพเอกสาร สัญญา สำเนาบัตรประชาชน และรูปถ่ายสภาพห้องพักออกจากโทรศัพท์มือถือส่วนตัว (รวมถึงใน Trash / Recently Deleted) ภายใน 24 ชั่วโมง หลังจากส่งมอบงานเข้าระบบของบริษัทเรียบร้อยแล้ว</p>
+            </div>
+          </div>
+
+          <!-- ข้อ 6 -->
+          <div>
+            <h2 class="font-bold text-slate-950">ข้อ 6. การสิ้นสุดสัญญา บทลงโทษ และการบังคับใช้</h2>
+            <div class="pl-3 space-y-1 mt-0.5">
+              <p><span class="font-bold">6.1 การบอกเลิกสัญญาปกติ:</span> คู่สัญญาฝ่ายใดฝ่ายหนึ่งมีสิทธิบอกเลิกสัญญาได้ โดยแจ้งให้อีกฝ่ายทราบเป็นลายลักษณ์อักษรล่วงหน้าไม่น้อยกว่า 30 วัน</p>
+              <p><span class="font-bold">6.2 การผิดสัญญาและบทลงโทษ:</span> หากผู้รับสัญญาฝ่าฝืนข้อกำหนดในสัญญานี้ โดยเฉพาะข้อ 2.4 (การคืนเงินคอมมิชชั่น), ข้อ 4.1 (การจัดทำสัญญาเช่าเอง), ข้อ 4.2 (การรับเงินเข้าบัญชีส่วนตัว), ข้อ 4.3 (การทุจริตและประพฤติมิชอบ), ข้อ 4.4 (การนำทรัพย์ Shop ไปทำตลาด หรือไม่ประสานงานผ่านช่องทางที่กำหนด) หรือข้อ 5 (การดึงฐานข้อมูล/ละเมิด PDPA) บริษัทมีสิทธิระงับการจ่ายค่าตอบแทน ระงับการจ่ายงาน และยกเลิกสัญญานี้ได้ทันทีโดยไม่ต้องบอกกล่าวล่วงหน้า</p>
+              <p><span class="font-bold">6.3 การระงับสิทธิ์และส่งมอบคืนเมื่อสิ้นสุดสัญญา:</span> ทันทีที่สัญญานี้สิ้นสุดลงไม่ว่าด้วยเหตุใด ผู้รับสัญญาต้องยุติการใช้ชื่อ โลโก้ สื่อโฆษณา และช่องทางการติดต่อทั้งหมดที่แสดงความเกี่ยวข้องกับบริษัท ลบประกาศขาย/เช่าทรัพย์สินของบริษัทออกจากทุกแพลตฟอร์ม และส่งคืนเอกสารหรือข้อมูลทั้งหมดให้แก่บริษัทภายใน 24 ชั่วโมง</p>
+              <p><span class="font-bold">6.4 การชดใช้ค่าเสียหาย:</span> หากการกระทำของผู้รับสัญญาก่อให้เกิดความเสียหายแก่บริษัทหรือบุคคลภายนอก ผู้รับสัญญายินยอมรับผิดชอบชดใช้ค่าเสียหายที่เกิดขึ้นจริงทั้งหมด และอาจถูกดำเนินคดีตามกฎหมาย</p>
+              <p><span class="font-bold">6.5 ลายมือชื่ออิเล็กทรอนิกส์:</span> คู่สัญญาทั้งสองฝ่ายตกลงและยอมรับว่าการทำนิติกรรมและการลงลายมือชื่อในบันทึกข้อตกลงฉบับนี้ สามารถดำเนินการผ่านวิธีการทางอิเล็กทรอนิกส์ได้ ไม่ว่าจะเป็นการลงลายมือชื่ออิเล็กทรอนิกส์ (E-Signature) ผ่านแพลตฟอร์มลงนามออนไลน์ การแนบภาพลายเซ็น การกดปุ่มยอมรับข้อตกลง หรือการส่งข้อความยืนยันตัวตนผ่านระบบ/แอปพลิเคชัน หรือช่องทาง LINE Official Account (@hivebiz.co) ของบริษัท ควบคู่กับการแนบหลักฐานยืนยันตัวตน โดยให้ถือว่ามีผลสมบูรณ์และผูกพันคู่สัญญาตามกฎหมายเทียบเท่าการลงลายมือชื่อบนเอกสารกระดาษทุกประการ ตาม พ.ร.บ.ว่าด้วยธุรกรรมทางอิเล็กทรอนิกส์ พ.ศ. 2544 และที่แก้ไขเพิ่มเติม</p>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- กล่องคำเตือนสำคัญ + ส่วนลงนามคู่ 2 คอลัมน์ (avoid-break เพื่อไม่ให้ถูกตัดขาดตอนพิมพ์ A4) -->
+        <footer class="mt-4 pt-2 avoid-break space-y-3">
+
+          <!-- กล่องคำเตือนสำคัญ (ตามตัวอย่าง PDF) -->
+          <div class="bg-rose-50 border border-rose-300 rounded-md px-3 py-2 text-xs text-rose-950 flex items-start gap-2">
+            <span class="font-extrabold text-rose-600 text-sm leading-none mt-0.5">!</span>
+            <p>
+              <strong class="text-rose-800">คำเตือนสำคัญ:</strong> การแอบอ้างรับเงินมัดจำแทนบริษัท การดึงฐานข้อมูลลูกค้า/เจ้าของทรัพย์ไปทำนิติกรรมนอกระบบ หรือการนำข้อมูลส่วนบุคคลของลูกค้าไปใช้ผิดวัตถุประสงค์ มีความผิดตามกฎหมายอาญาและ พ.ร.บ.PDPA บริษัทฯ จะดำเนินคดีอย่างเด็ดขาด
+            </p>
+          </div>
+
+          <p class="text-xs text-slate-800 text-center">
+            บันทึกข้อตกลงนี้ทำขึ้นสองฉบับมีข้อความถูกต้องตรงกัน ทั้งสองฝ่ายได้อ่านและเข้าใจข้อความโดยละเอียดแล้ว จึงได้ลงลายมือชื่อไว้เป็นสำคัญต่อหน้าพยาน (หรือลงนามผ่านระบบอิเล็กทรอนิกส์)
+          </p>
+
+          <!-- ตารางลายเซ็นคู่ 2 คอลัมน์ -->
+          <div class="grid grid-cols-2 border border-slate-400 rounded-md overflow-hidden mt-2">
+            <!-- ฝั่งซ้าย: ผู้รับสัญญา / Partner Agent -->
+            <div class="p-3 sm:p-4 border-r border-slate-400 flex flex-col items-center justify-between text-center min-h-[155px]">
+              <div class="font-bold text-slate-900 text-xs sm:text-[13px]">
+                ผู้รับสัญญา / Partner Agent
+              </div>
+
+              <!-- Signature Render Box -->
+              <div class="my-1 h-16 w-full flex items-center justify-center relative">
+                <img id="doc-agent-sig-img" src="" alt="Agent Signature" class="hidden max-h-16 max-w-[180px] object-contain">
+                <span id="doc-agent-sig-text" class="hidden text-2xl sm:text-3xl text-slate-900 signature-script-1"></span>
+                <span id="doc-agent-sig-placeholder" class="text-slate-400 text-xs tracking-widest">.................................................</span>
+              </div>
+
+              <div class="w-full">
+                <div class="text-xs sm:text-[13px] font-semibold text-slate-900">
+                  ( <span id="doc-agent-bracket-name">.................................................</span> )
+                </div>
+                <div id="doc-agent-timestamp" class="text-[10px] font-mono text-slate-500 mt-1">รอการลงนามอิเล็กทรอนิกส์ (E-Sign)</div>
+              </div>
+            </div>
+
+            <!-- ฝั่งขวา: บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด -->
+            <div class="p-3 sm:p-4 flex flex-col items-center justify-between text-center min-h-[155px]">
+              <div class="font-bold text-slate-900 text-xs sm:text-[13px]">
+                บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด
+              </div>
+
+              <!-- Company Signature Render Box -->
+              <div class="my-1 h-16 w-full flex items-center justify-center relative">
+                <img id="doc-company-sig-img" src="" alt="Company Signature" class="hidden max-h-16 max-w-[180px] object-contain">
+                <span id="doc-company-sig-text" class="hidden text-2xl sm:text-3xl text-slate-900 signature-script-1"></span>
+                <span id="doc-company-sig-placeholder" class="text-slate-400 text-xs tracking-widest">.................................................</span>
+              </div>
+
+              <div class="w-full">
+                <div class="text-xs sm:text-[13px] font-semibold text-slate-900">
+                  ( <span id="doc-company-bracket-title">กรรมการ / ตัวแทนผู้มีอำนาจ</span> )
+                </div>
+                <div id="doc-company-timestamp" class="text-[10px] font-mono text-slate-500 mt-1">
+                  ประทับรับรองโดยระบบ HIVE BIZ E-Contract
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </footer>
+
+        <!-- ภาคผนวก: ภาพถ่ายหน้าสมุดบัญชีธนาคาร (Book bank) และบัตรประชาชน (แสดงเมื่ออัปโหลดไฟล์) -->
+        <section id="doc-appendix-section" class="hidden page-break-before mt-8 pt-6 border-t-2 border-dashed border-slate-300">
+          <div class="flex items-center justify-between border-b border-slate-900 pb-2 mb-4">
+            <div>
+              <h2 class="font-bold text-base text-slate-950">ภาคผนวกแนบท้ายสัญญาข้อตกลงตัวแทนร่วม (Freelance Co-Agent)</h2>
+              <p class="text-xs text-slate-600">หลักฐานยืนยันตัวตนและหน้าสมุดบัญชีธนาคารสำหรับรับค่าตอบแทนของ <span id="appendix-agent-name" class="font-bold text-slate-900">........................................................</span></p>
+            </div>
+            <span class="text-xs font-mono text-slate-600" id="appendix-ref">REF: HB-COAG-2569</span>
+          </div>
+
+          <div class="grid grid-cols-1 gap-6">
+            <!-- Book Bank Full Image -->
+            <div id="appendix-bookbank-card" class="hidden border border-slate-300 rounded-lg p-4 bg-slate-50/40">
+              <p class="text-xs font-bold text-slate-800 mb-2">1. สำเนา / ภาพถ่ายหน้าสมุดบัญชีธนาคาร (Book bank)</p>
+              <div class="flex justify-center bg-white p-2 border border-slate-200 rounded">
+                <img id="doc-bookbank-full" src="" alt="สำเนาหน้าสมุดบัญชีธนาคาร" class="max-h-[115mm] w-auto object-contain">
+              </div>
+            </div>
+
+            <!-- ID Card Full Image -->
+            <div id="appendix-idcard-card" class="hidden border border-slate-300 rounded-lg p-4 bg-slate-50/40">
+              <p class="text-xs font-bold text-slate-800 mb-2">2. สำเนา / ภาพถ่ายบัตรประจำตัวประชาชน (ใช้ประกอบสัญญาตัวแทนร่วมเท่านั้น)</p>
+              <div class="flex justify-center bg-white p-2 border border-slate-200 rounded">
+                <img id="doc-idcard-full" src="" alt="สำเนาบัตรประชาชน" class="max-h-[100mm] w-auto object-contain">
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </article>
+
+    </section>
+
+  </main>
+
+  <script>
+    // ==========================================
+    // 1. STATE & INITIALIZATION
+    // ==========================================
+    const THAI_MONTHS = [
+      'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+      'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
+    ];
+
+    const state = {
+      agentSigMode: 'draw', // 'draw' | 'type' | 'upload'
+      agentCanvasDataUrl: '',
+      agentUploadedSigUrl: '',
+      companyUploadedSigUrl: '',
+      bookbankDataUrl: '',
+      idcardDataUrl: '',
+      signedTimestamp: '',
+      penColor: '#0f172a',
+      isDrawing: false,
+      hasDrawnStrokes: false
+    };
+
+    // Canvas variables
+    let canvas, ctx;
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initDefaultDate();
+      initSignatureCanvas();
+      bindFormListeners();
+      updateDocumentPreview();
+    });
+
+    // ตั้งค่าวันที่ปัจจุบันเป็นรูปแบบไทยอัตโนมัติ
+    function initDefaultDate() {
+      const today = new Date();
+      const yyyy = today.getFullYear();
+      const mm = String(today.getMonth() + 1).padStart(2, '0');
+      const dd = String(today.getDate()).padStart(2, '0');
+      const datePicker = document.getElementById('input-date-picker');
+      datePicker.value = `${yyyy}-${mm}-${dd}`;
+      document.getElementById('input-thai-date').value = formatToThaiDate(today);
+    }
+
+    function formatToThaiDate(dateObj) {
+      if (!(dateObj instanceof Date) || isNaN(dateObj)) return '';
+      const day = dateObj.getDate();
+      const month = THAI_MONTHS[dateObj.getMonth()];
+      const thaiYear = dateObj.getFullYear() + 543;
+      return `${day} ${month} ${thaiYear}`;
+    }
+
+    // ==========================================
+    // 2. NOTIFICATION & MODAL HELPERS (No alert/confirm)
+    // ==========================================
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const colors = {
+        success: 'bg-emerald-900 border-emerald-700 text-white',
+        error: 'bg-rose-900 border-rose-700 text-white',
+        warning: 'bg-amber-900 border-amber-700 text-white',
+        info: 'bg-slate-900 border-slate-700 text-white'
+      };
+      const icons = {
+        success: 'fa-circle-check text-emerald-400',
+        error: 'fa-circle-exclamation text-rose-400',
+        warning: 'fa-triangle-exclamation text-amber-400',
+        info: 'fa-circle-info text-sky-400'
+      };
+
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto flex items-start gap-2.5 p-3.5 rounded-xl border shadow-xl text-xs sm:text-sm transition-all duration-300 transform translate-y-0 ${colors[type] || colors.info}`;
+      toast.innerHTML = `
+        <i class="fa-solid ${icons[type] || icons.info} mt-0.5 text-base shrink-0"></i>
+        <div class="flex-1 leading-snug">${message}</div>
+      `;
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-8px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 3600);
+    }
+
+    function askResetForm() {
+      const modal = document.getElementById('confirm-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+
+      document.getElementById('modal-cancel-btn').onclick = () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      };
+
+      document.getElementById('modal-confirm-btn').onclick = () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+        resetAllFields();
+      };
+    }
+
+    function resetAllFields() {
+      document.getElementById('input-prefix').value = 'นางสาว';
+      document.getElementById('input-fullname').value = '';
+      document.getElementById('input-nickname').value = '';
+      document.getElementById('input-agent-code').value = '';
+      document.getElementById('input-idcard').value = '';
+      document.getElementById('input-phone').value = '';
+      document.getElementById('input-lineid').value = '';
+      document.getElementById('input-bank-select').value = '';
+      document.getElementById('input-bank-custom').value = '';
+      document.getElementById('input-bank-custom').classList.add('hidden');
+      document.getElementById('input-bank-branch').value = '';
+      document.getElementById('input-bank-account').value = '';
+      document.getElementById('input-bank-holder').value = '';
+      document.getElementById('input-typed-sig').value = '';
+      document.getElementById('check-bookbank-attached').checked = false;
+      document.getElementById('check-consent').checked = false;
+
+      removeUploadedFile('bookbank', true);
+      removeUploadedFile('idcard', true);
+      clearAgentCanvas();
+      clearCompanySignature();
+      initDefaultDate();
+      state.signedTimestamp = '';
+      updateDocumentPreview();
+      showToast('ล้างข้อมูลทั้งหมดในแบบฟอร์มเรียบร้อยแล้ว', 'info');
+    }
+
+    // ==========================================
+    // 3. MOBILE VIEW SWITCHER
+    // ==========================================
+    function switchMobileView(view) {
+      const formWrapper = document.getElementById('form-wrapper');
+      const previewWrapper = document.getElementById('preview-wrapper');
+      const tabFormBtn = document.getElementById('tab-form-btn');
+      const tabPreviewBtn = document.getElementById('tab-preview-btn');
+
+      if (view === 'form') {
+        formWrapper.classList.remove('hidden');
+        previewWrapper.classList.add('hidden');
+        tabFormBtn.className = 'flex-1 sm:flex-none px-4 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 transition';
+        tabPreviewBtn.className = 'flex-1 sm:flex-none px-4 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white transition';
+      } else {
+        formWrapper.classList.add('hidden');
+        previewWrapper.classList.remove('hidden');
+        tabPreviewBtn.className = 'flex-1 sm:flex-none px-4 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 transition';
+        tabFormBtn.className = 'flex-1 sm:flex-none px-4 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white transition';
+        updateDocumentPreview();
+      }
+    }
+
+    // ==========================================
+    // 4. FORM INPUT BINDINGS & FORMATTING
+    // ==========================================
+    function bindFormListeners() {
+      // Date Picker -> Thai Date
+      document.getElementById('input-date-picker').addEventListener('change', (e) => {
+        if (e.target.value) {
+          const [y, m, d] = e.target.value.split('-').map(Number);
+          const dateObj = new Date(y, m - 1, d);
+          document.getElementById('input-thai-date').value = formatToThaiDate(dateObj);
+          updateDocumentPreview();
+        }
+      });
+
+      // Thai ID Card Auto-Formatting (1 1196 00023 95 3) & Checksum Validation
+      const idInput = document.getElementById('input-idcard');
+      idInput.addEventListener('input', (e) => {
+        const digits = e.target.value.replace(/\D/g, '').slice(0, 13);
+        let formatted = '';
+        if (digits.length > 0) formatted += digits.slice(0, 1);
+        if (digits.length > 1) formatted += ' ' + digits.slice(1, 5);
+        if (digits.length > 5) formatted += ' ' + digits.slice(5, 10);
+        if (digits.length > 10) formatted += ' ' + digits.slice(10, 12);
+        if (digits.length > 12) formatted += ' ' + digits.slice(12, 13);
+        e.target.value = formatted;
+
+        const statusEl = document.getElementById('idcard-status');
+        if (digits.length === 0) {
+          statusEl.textContent = 'กรอกตัวเลข 13 หลัก';
+          statusEl.className = 'text-[11px] font-medium text-slate-400';
+        } else if (digits.length < 13) {
+          statusEl.textContent = `กรอกแล้ว ${digits.length}/13 หลัก`;
+          statusEl.className = 'text-[11px] font-medium text-amber-600';
+        } else {
+          const isValid = validateThaiID(digits);
+          if (isValid) {
+            statusEl.innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>เลขบัตรประชาชนถูกต้อง';
+            statusEl.className = 'text-[11px] font-semibold text-emerald-600';
+          } else {
+            statusEl.innerHTML = '<i class="fa-solid fa-circle-exclamation mr-1"></i>รูปแบบเลข 13 หลักไม่ถูกต้อง';
+            statusEl.className = 'text-[11px] font-semibold text-rose-600';
+          }
+        }
+        updateDocumentPreview();
+      });
+
+      // Phone Auto-Formatting (092-505-4999)
+      document.getElementById('input-phone').addEventListener('input', (e) => {
+        const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+        let formatted = digits;
+        if (digits.length > 3 && digits.length <= 6) {
+          formatted = `${digits.slice(0, 3)}-${digits.slice(3)}`;
+        } else if (digits.length > 6) {
+          formatted = `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+        }
+        e.target.value = formatted;
+        updateDocumentPreview();
+      });
+
+      // Bank Select Toggle Custom Input
+      document.getElementById('input-bank-select').addEventListener('change', (e) => {
+        const customInput = document.getElementById('input-bank-custom');
+        if (e.target.value === 'OTHER') {
+          customInput.classList.remove('hidden');
+          customInput.focus();
+        } else {
+          customInput.classList.add('hidden');
+        }
+        updateDocumentPreview();
+      });
+
+      // General live update inputs
+      const liveIds = [
+        'input-thai-date', 'input-prefix', 'input-fullname', 'input-nickname',
+        'input-agent-code', 'input-lineid', 'input-bank-custom', 'input-bank-branch',
+        'input-bank-account', 'input-bank-holder', 'check-bookbank-attached',
+        'check-consent', 'input-typed-sig', 'input-company-typed-sig', 'input-company-signer-title'
+      ];
+      liveIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener('input', () => {
+            if ((id === 'input-typed-sig' || id === 'check-consent') && !state.signedTimestamp) {
+              recordTimestamp();
+            }
+            updateDocumentPreview();
+          });
+          el.addEventListener('change', () => {
+            if (id === 'check-consent' && el.checked) {
+              recordTimestamp();
+            }
+            updateDocumentPreview();
+          });
+        }
+      });
+    }
+
+    // ตรวจสอบเลขบัตรประชาชนไทย 13 หลักตามสูตร Modulo 11
+    function validateThaiID(id) {
+      if (!/^\d{13}$/.test(id)) return false;
+      let sum = 0;
+      for (let i = 0; i < 12; i++) {
+        sum += parseInt(id.charAt(i), 10) * (13 - i);
+      }
+      const checkDigit = (11 - (sum % 11)) % 10;
+      return checkDigit === parseInt(id.charAt(12), 10);
+    }
+
+    function copyNameToBankAccount() {
+      const prefix = document.getElementById('input-prefix').value.trim();
+      const fullname = document.getElementById('input-fullname').value.trim();
+      if (!fullname) {
+        showToast('กรุณากรอกชื่อ - นามสกุลผู้รับสัญญาก่อน', 'warning');
+        return;
+      }
+      const combined = prefix ? `${prefix}${fullname}` : fullname;
+      document.getElementById('input-bank-holder').value = combined;
+      updateDocumentPreview();
+      showToast('คัดลอกชื่อ-นามสกุลไปยังชื่อบัญชีธนาคารเรียบร้อย', 'success');
+    }
+
+    // ==========================================
+    // 5. FILE UPLOADS (BOOK BANK, ID CARD, SIGNATURES)
+    // ==========================================
+    function handleFileUpload(event, target) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      if (!file.type.startsWith('image/')) {
+        showToast('กรุณาอัปโหลดเฉพาะไฟล์รูปภาพ (JPG, PNG) เท่านั้น', 'error');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const dataUrl = e.target.result;
+        if (target === 'bookbank') {
+          state.bookbankDataUrl = dataUrl;
+          document.getElementById('thumb-bookbank').src = dataUrl;
+          document.getElementById('name-bookbank').textContent = file.name;
+          document.getElementById('preview-bookbank-box').classList.remove('hidden');
+          document.getElementById('check-bookbank-attached').checked = true;
+          showToast('แนบภาพหน้าสมุดบัญชีธนาคาร (Book bank) เรียบร้อย', 'success');
+        } else if (target === 'idcard') {
+          state.idcardDataUrl = dataUrl;
+          document.getElementById('thumb-idcard').src = dataUrl;
+          document.getElementById('name-idcard').textContent = file.name;
+          document.getElementById('preview-idcard-box').classList.remove('hidden');
+          showToast('แนบภาพสำเนาบัตรประชาชนเรียบร้อย', 'success');
+        }
+        updateDocumentPreview();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function removeUploadedFile(target, silent = false) {
+      if (target === 'bookbank') {
+        state.bookbankDataUrl = '';
+        document.getElementById('upload-bookbank').value = '';
+        document.getElementById('preview-bookbank-box').classList.add('hidden');
+        document.getElementById('check-bookbank-attached').checked = false;
+      } else if (target === 'idcard') {
+        state.idcardDataUrl = '';
+        document.getElementById('upload-idcard').value = '';
+        document.getElementById('preview-idcard-box').classList.add('hidden');
+      }
+      updateDocumentPreview();
+      if (!silent) showToast('ลบไฟล์แนบเรียบร้อยแล้ว', 'info');
+    }
+
+    function handleSignatureUpload(event, who) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        if (who === 'agent') {
+          state.agentUploadedSigUrl = e.target.result;
+          recordTimestamp();
+          showToast('อัปโหลดภาพลายเซ็นผู้รับสัญญาเรียบร้อย', 'success');
+        } else {
+          state.companyUploadedSigUrl = e.target.result;
+          showToast('อัปโหลดภาพลายเซ็นฝั่งบริษัทเรียบร้อย', 'success');
+        }
+        updateDocumentPreview();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // ==========================================
+    // 6. E-SIGNATURE CANVAS & MODES
+    // ==========================================
+    function initSignatureCanvas() {
+      canvas = document.getElementById('agent-signature-canvas');
+      ctx = canvas.getContext('2d');
+
+      function resizeCanvas() {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width === 0) return;
+        const dpr = window.devicePixelRatio || 1;
+        const savedData = state.agentCanvasDataUrl;
+
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        ctx.scale(dpr, dpr);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = state.penColor;
+
+        if (savedData) {
+          const img = new Image();
+          img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height);
+          img.src = savedData;
+        }
+      }
+
+      resizeCanvas();
+      window.addEventListener('resize', resizeCanvas);
+
+      function getCoords(e) {
+        const rect = canvas.getBoundingClientRect();
+        if (e.touches && e.touches.length > 0) {
+          return {
+            x: e.touches[0].clientX - rect.left,
+            y: e.touches[0].clientY - rect.top
+          };
+        }
+        return {
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top
+        };
+      }
+
+      function startDraw(e) {
+        e.preventDefault();
+        state.isDrawing = true;
+        const { x, y } = getCoords(e);
+        ctx.strokeStyle = state.penColor;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        document.getElementById('canvas-placeholder').classList.add('hidden');
+      }
+
+      function draw(e) {
+        if (!state.isDrawing) return;
+        e.preventDefault();
+        const { x, y } = getCoords(e);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+        state.hasDrawnStrokes = true;
+      }
+
+      function endDraw() {
+        if (!state.isDrawing) return;
+        state.isDrawing = false;
+        ctx.closePath();
+        if (state.hasDrawnStrokes) {
+          state.agentCanvasDataUrl = canvas.toDataURL('image/png');
+          recordTimestamp();
+          updateDocumentPreview();
+        }
+      }
+
+      canvas.addEventListener('mousedown', startDraw);
+      canvas.addEventListener('mousemove', draw);
+      window.addEventListener('mouseup', endDraw);
+
+      canvas.addEventListener('touchstart', startDraw, { passive: false });
+      canvas.addEventListener('touchmove', draw, { passive: false });
+      canvas.addEventListener('touchend', endDraw);
+    }
+
+    function setPenColor(color) {
+      state.penColor = color;
+      if (ctx) ctx.strokeStyle = color;
+    }
+
+    function clearAgentCanvas() {
+      if (!canvas || !ctx) return;
+      const rect = canvas.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      state.agentCanvasDataUrl = '';
+      state.hasDrawnStrokes = false;
+      document.getElementById('canvas-placeholder').classList.remove('hidden');
+      updateDocumentPreview();
+    }
+
+    function setAgentSigMode(mode) {
+      state.agentSigMode = mode;
+      const modes = ['draw', 'type', 'upload'];
+      modes.forEach((m) => {
+        const btn = document.getElementById(`sig-mode-${m}`);
+        const panel = document.getElementById(`agent-sig-${m}-panel`);
+        if (m === mode) {
+          btn.className = 'py-2 px-2 rounded-lg text-xs font-bold bg-white text-slate-900 shadow-xs transition';
+          panel.classList.remove('hidden');
+        } else {
+          btn.className = 'py-2 px-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition';
+          panel.classList.add('hidden');
+        }
+      });
+      if (mode === 'draw') {
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
+      }
+      updateDocumentPreview();
+    }
+
+    function toggleCompanySignPanel() {
+      const panel = document.getElementById('company-sign-panel');
+      const chevron = document.getElementById('company-panel-chevron');
+      panel.classList.toggle('hidden');
+      chevron.classList.toggle('rotate-180');
+    }
+
+    function clearCompanySignature() {
+      state.companyUploadedSigUrl = '';
+      document.getElementById('input-company-typed-sig').value = '';
+      document.getElementById('upload-company-sig').value = '';
+      updateDocumentPreview();
+    }
+
+    function recordTimestamp() {
+      const now = new Date();
+      const dateStr = formatToThaiDate(now);
+      const timeStr = now.toTimeString().slice(0, 5);
+      state.signedTimestamp = `ลงนามอิเล็กทรอนิกส์เมื่อ ${dateStr} เวลา ${timeStr} น.`;
+    }
+
+    // ==========================================
+    // 7. REAL-TIME DOCUMENT RENDERING
+    // ==========================================
+    function updateDocumentPreview() {
+      const thaiDate = document.getElementById('input-thai-date').value.trim();
+      const prefix = document.getElementById('input-prefix').value.trim();
+      const fullname = document.getElementById('input-fullname').value.trim();
+      const nickname = document.getElementById('input-nickname').value.trim();
+      const agentCode = document.getElementById('input-agent-code').value.trim().toUpperCase();
+      const idcard = document.getElementById('input-idcard').value.trim();
+      const phone = document.getElementById('input-phone').value.trim();
+      const lineid = document.getElementById('input-lineid').value.trim();
+
+      const bankSelect = document.getElementById('input-bank-select').value;
+      const bankCustom = document.getElementById('input-bank-custom').value.trim();
+      const bankName = bankSelect === 'OTHER' ? bankCustom : bankSelect;
+      const bankBranch = document.getElementById('input-bank-branch').value.trim();
+      const bankAccount = document.getElementById('input-bank-account').value.trim();
+      const bankHolder = document.getElementById('input-bank-holder').value.trim();
+      const isBookbankChecked = document.getElementById('check-bookbank-attached').checked;
+
+      // Full name formatting
+      const formalName = fullname ? (fullname.startsWith('นาย') || fullname.startsWith('นาง') || fullname.startsWith('น.ส.') ? fullname : `${prefix}${fullname}`) : '';
+      const displayFullNameWithNick = formalName
+        ? (nickname && !formalName.includes(`(${nickname})`) ? `${formalName} (${nickname})` : formalName)
+        : '........................................................';
+
+      // Update Reference Code
+      const refCode = agentCode ? `HB-AG-${agentCode}` : 'HB-COAG-2569';
+      document.getElementById('doc-ref-display').textContent = `REF: ${refCode}`;
+      document.getElementById('doc-ref-header').textContent = refCode;
+      document.getElementById('appendix-ref').textContent = `REF: ${refCode}`;
+
+      // Fill Document Fields
+      document.getElementById('doc-date').textContent = thaiDate || '........................................';
+      document.getElementById('doc-fullname').textContent = displayFullNameWithNick;
+      document.getElementById('doc-agent-code').textContent = agentCode || '........................';
+      document.getElementById('doc-idcard').textContent = idcard || '.............................';
+      document.getElementById('doc-phone').textContent = phone || '...................';
+      document.getElementById('doc-lineid').textContent = lineid || '................';
+
+      document.getElementById('doc-bank-name').textContent = bankName || '........................................................';
+      document.getElementById('doc-bank-branch').textContent = bankBranch || '....................................';
+      document.getElementById('doc-bank-account').textContent = bankAccount || '............................';
+      document.getElementById('doc-bank-holder').textContent = bankHolder || '........................................';
+      document.getElementById('doc-bookbank-status').textContent = isBookbankChecked ? '[ / ]' : '[   ]';
+
+      // Agent Bracket Name under Signature
+      document.getElementById('doc-agent-bracket-name').textContent = formalName || '.................................................';
+      document.getElementById('appendix-agent-name').textContent = displayFullNameWithNick;
+
+      // Render Agent Signature
+      const sigImg = document.getElementById('doc-agent-sig-img');
+      const sigText = document.getElementById('doc-agent-sig-text');
+      const sigPlaceholder = document.getElementById('doc-agent-sig-placeholder');
+      const tsEl = document.getElementById('doc-agent-timestamp');
+
+      sigImg.classList.add('hidden');
+      sigText.classList.add('hidden');
+      sigPlaceholder.classList.remove('hidden');
+
+      let hasAgentSignature = false;
+
+      if (state.agentSigMode === 'draw' && state.agentCanvasDataUrl) {
+        sigImg.src = state.agentCanvasDataUrl;
+        sigImg.classList.remove('hidden');
+        sigPlaceholder.classList.add('hidden');
+        hasAgentSignature = true;
+      } else if (state.agentSigMode === 'type') {
+        const typedVal = document.getElementById('input-typed-sig').value.trim();
+        const selectedFont = document.querySelector('input[name="sig-font"]:checked')?.value || 'signature-script-1';
+        if (typedVal) {
+          sigText.textContent = typedVal;
+          sigText.className = `text-2xl sm:text-3xl text-slate-900 ${selectedFont}`;
+          sigText.classList.remove('hidden');
+          sigPlaceholder.classList.add('hidden');
+          hasAgentSignature = true;
+        }
+      } else if (state.agentSigMode === 'upload' && state.agentUploadedSigUrl) {
+        sigImg.src = state.agentUploadedSigUrl;
+        sigImg.classList.remove('hidden');
+        sigPlaceholder.classList.add('hidden');
+        hasAgentSignature = true;
+      }
+
+      if (hasAgentSignature) {
+        if (!state.signedTimestamp) recordTimestamp();
+        tsEl.textContent = state.signedTimestamp;
+        tsEl.className = 'text-[10px] font-mono text-emerald-700 font-semibold mt-1';
+      } else {
+        tsEl.textContent = 'รอการลงนามอิเล็กทรอนิกส์ (E-Sign)';
+        tsEl.className = 'text-[10px] font-mono text-slate-500 mt-1';
+      }
+
+      // Render Company Signature
+      const compImg = document.getElementById('doc-company-sig-img');
+      const compText = document.getElementById('doc-company-sig-text');
+      const compPlaceholder = document.getElementById('doc-company-sig-placeholder');
+      const compTyped = document.getElementById('input-company-typed-sig').value.trim();
+      const compTitle = document.getElementById('input-company-signer-title').value.trim();
+
+      document.getElementById('doc-company-bracket-title').textContent = compTitle || 'กรรมการ / ตัวแทนผู้มีอำนาจ';
+      compImg.classList.add('hidden');
+      compText.classList.add('hidden');
+      compPlaceholder.classList.remove('hidden');
+
+      if (state.companyUploadedSigUrl) {
+        compImg.src = state.companyUploadedSigUrl;
+        compImg.classList.remove('hidden');
+        compPlaceholder.classList.add('hidden');
+      } else if (compTyped) {
+        compText.textContent = compTyped;
+        compText.classList.remove('hidden');
+        compPlaceholder.classList.add('hidden');
+      }
+
+      // Render Appendix Attachments
+      const appendixSection = document.getElementById('doc-appendix-section');
+      const appendixBookbank = document.getElementById('appendix-bookbank-card');
+      const appendixIdcard = document.getElementById('appendix-idcard-card');
+
+      if (state.bookbankDataUrl || state.idcardDataUrl) {
+        appendixSection.classList.remove('hidden');
+        if (state.bookbankDataUrl) {
+          document.getElementById('doc-bookbank-full').src = state.bookbankDataUrl;
+          appendixBookbank.classList.remove('hidden');
+        } else {
+          appendixBookbank.classList.add('hidden');
+        }
+        if (state.idcardDataUrl) {
+          document.getElementById('doc-idcard-full').src = state.idcardDataUrl;
+          appendixIdcard.classList.remove('hidden');
+        } else {
+          appendixIdcard.classList.add('hidden');
+        }
+      } else {
+        appendixSection.classList.add('hidden');
+      }
+
+      updateCompletionProgress(hasAgentSignature);
+    }
+
+    function updateCompletionProgress(hasAgentSignature) {
+      const checks = [
+        Boolean(document.getElementById('input-thai-date').value.trim()),
+        Boolean(document.getElementById('input-fullname').value.trim()),
+        Boolean(document.getElementById('input-agent-code').value.trim()),
+        document.getElementById('input-idcard').value.replace(/\D/g, '').length === 13,
+        document.getElementById('input-phone').value.replace(/\D/g, '').length >= 9,
+        Boolean(document.getElementById('input-lineid').value.trim()),
+        Boolean(document.getElementById('input-bank-select').value),
+        Boolean(document.getElementById('input-bank-branch').value.trim()),
+        Boolean(document.getElementById('input-bank-account').value.trim()),
+        Boolean(document.getElementById('input-bank-holder').value.trim()),
+        document.getElementById('check-bookbank-attached').checked,
+        hasAgentSignature,
+        document.getElementById('check-consent').checked
+      ];
+
+      const completed = checks.filter(Boolean).length;
+      const pct = Math.round((completed / checks.length) * 100);
+      const badge = document.getElementById('completion-badge');
+      const text = document.getElementById('completion-text');
+
+      if (!badge) return;
+
+      if (pct === 100) {
+        badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+        badge.innerHTML = `<i class="fa-solid fa-circle-check"></i><span id="completion-text">พร้อมพิมพ์ PDF (100%)</span>`;
+      } else {
+        badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200';
+        badge.innerHTML = `<i class="fa-solid fa-circle-half-stroke"></i><span id="completion-text">กรอกข้อมูล ${pct}%</span>`;
+      }
+    }
+
+    // ==========================================
+    // 8. VALIDATION, EXPORT PDF / JSON / LINE COPY
+    // ==========================================
+    function validateAndFinalize() {
+      const missing = [];
+      if (!document.getElementById('input-fullname').value.trim()) missing.push('ชื่อ - นามสกุล');
+      if (!document.getElementById('input-agent-code').value.trim()) missing.push('รหัสประจำตัวตัวแทน');
+      if (document.getElementById('input-idcard').value.replace(/\D/g, '').length !== 13) missing.push('เลขประจำตัวประชาชน 13 หลัก');
+      if (!document.getElementById('input-phone').value.trim()) missing.push('เบอร์โทรศัพท์');
+      if (!document.getElementById('input-lineid').value.trim()) missing.push('LINE ID');
+      if (!document.getElementById('input-bank-select').value) missing.push('ธนาคาร');
+      if (!document.getElementById('input-bank-account').value.trim()) missing.push('เลขที่บัญชีธนาคาร');
+      if (!document.getElementById('input-bank-holder').value.trim()) missing.push('ชื่อบัญชีธนาคาร');
+
+      const hasSig =
+        (state.agentSigMode === 'draw' && Boolean(state.agentCanvasDataUrl)) ||
+        (state.agentSigMode === 'type' && Boolean(document.getElementById('input-typed-sig').value.trim())) ||
+        (state.agentSigMode === 'upload' && Boolean(state.agentUploadedSigUrl));
+
+      if (!hasSig) missing.push('ลายมือชื่อผู้รับสัญญา (E-Signature)');
+      if (!document.getElementById('check-consent').checked) missing.push('ติ๊กช่องยอมรับเงื่อนไขข้อตกลง (PDPA/NDA/E-Sign)');
+
+      if (missing.length > 0) {
+        showToast(`กรุณากรอกข้อมูลให้ครบถ้วน: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` และอีก ${missing.length - 3} รายการ` : ''}`, 'warning');
+        return;
+      }
+
+      if (!state.signedTimestamp) recordTimestamp();
+      updateDocumentPreview();
+      showToast('ตรวจสอบข้อมูลครบถ้วนแล้ว! กำลังเปิดหน้าต่างบันทึก PDF / พิมพ์เอกสาร A4', 'success');
+      setTimeout(() => window.print(), 650);
+    }
+
+    function handlePrintPDF() {
+      updateDocumentPreview();
+      window.print();
+    }
+
+    function copyLineSummary() {
+      const prefix = document.getElementById('input-prefix').value.trim();
+      const fullname = document.getElementById('input-fullname').value.trim() || '-';
+      const nickname = document.getElementById('input-nickname').value.trim();
+      const agentCode = document.getElementById('input-agent-code').value.trim().toUpperCase() || '-';
+      const phone = document.getElementById('input-phone').value.trim() || '-';
+      const lineid = document.getElementById('input-lineid').value.trim() || '-';
+      const bankSelect = document.getElementById('input-bank-select').value;
+      const bankName = (bankSelect === 'OTHER' ? document.getElementById('input-bank-custom').value.trim() : bankSelect) || '-';
+      const bankBranch = document.getElementById('input-bank-branch').value.trim() || '-';
+      const bankAccount = document.getElementById('input-bank-account').value.trim() || '-';
+      const bankHolder = document.getElementById('input-bank-holder').value.trim() || '-';
+      const thaiDate = document.getElementById('input-thai-date').value.trim() || '-';
+
+      const summaryText = [
+        `📋 ยืนยันการลงนามสัญญาตัวแทนร่วม (Freelance Co-Agent)`,
+        `บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด (LINE OA: @hivebiz.co)`,
+        `----------------------------------`,
+        `• วันที่ทำสัญญา: ${thaiDate}`,
+        `• ชื่อ-นามสกุล: ${prefix}${fullname}${nickname ? ` (${nickname})` : ''}`,
+        `• รหัสตัวแทน: ${agentCode}`,
+        `• เบอร์โทร: ${phone} | LINE ID: ${lineid}`,
+        `• บัญชีรับค่าตอบแทน: ธ.${bankName} สาขา${bankBranch}`,
+        `• เลขที่บัญชี: ${bankAccount} (${bankHolder})`,
+        `• สถานะลงนาม: ${state.signedTimestamp || 'ลงนามอิเล็กทรอนิกส์เรียบร้อย'}`,
+        `----------------------------------`,
+        `แนบไฟล์ PDF สัญญาที่ลงนามแล้วพร้อมสำเนา Book bank ในแชทนี้ได้เลยครับ/ค่ะ`
+      ].join('\n');
+
+      // Use document.execCommand('copy') for reliable clipboard access inside iframes
+      const textarea = document.createElement('textarea');
+      textarea.value = summaryText;
+      textarea.style.position = 'fixed';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        showToast('คัดลอกข้อความสรุปสัญญาแล้ว! สามารถนำไปวางส่งใน LINE OA: @hivebiz.co ได้ทันที', 'success');
+      } catch (err) {
+        showToast('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาลองใหม่อีกครั้ง', 'error');
+      }
+      document.body.removeChild(textarea);
+    }
+
+    function exportJSON() {
+      const payload = {
+        company: 'บริษัท ไฮฟ์ บิซ ลิฟวิ่ง ดิเวลลอปเม้นท์ จำกัด',
+        lineOA: '@hivebiz.co',
+        contractType: 'Freelance Co-Agent Agreement',
+        contractDateThai: document.getElementById('input-thai-date').value.trim(),
+        agent: {
+          prefix: document.getElementById('input-prefix').value.trim(),
+          fullName: document.getElementById('input-fullname').value.trim(),
+          nickname: document.getElementById('input-nickname').value.trim(),
+          agentCode: document.getElementById('input-agent-code').value.trim().toUpperCase(),
+          nationalId: document.getElementById('input-idcard').value.trim(),
+          phone: document.getElementById('input-phone').value.trim(),
+          lineId: document.getElementById('input-lineid').value.trim()
+        },
+        bankAccount: {
+          bank: document.getElementById('input-bank-select').value,
+          branch: document.getElementById('input-bank-branch').value.trim(),
+          accountNumber: document.getElementById('input-bank-account').value.trim(),
+          accountName: document.getElementById('input-bank-holder').value.trim(),
+          bookbankAttached: document.getElementById('check-bookbank-attached').checked
+        },
+        eSignature: {
+          consentAccepted: document.getElementById('check-consent').checked,
+          signedTimestamp: state.signedTimestamp || null
+        }
+      };
+
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const code = payload.agent.agentCode || 'COAGENT';
+      a.href = url;
+      a.download = `HIVEBIZ-Contract-${code}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`ดาวน์โหลดไฟล์ HIVEBIZ-Contract-${code}.json เรียบร้อย`, 'success');
+    }
+
+    function downloadHTMLForDeploy() {
+      const fullHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'index.html';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('ดาวน์โหลดไฟล์ index.html เรียบร้อย! สามารถนำไปอัปโหลดขึ้น Vercel หรือ Netlify Drop ได้ทันที', 'success');
+    }
+
+    // ==========================================
+    // 9. DEMO DATA FILLER (ข้อมูลสมมติสำหรับการทดสอบระบบ)
+    // ==========================================
+    function fillDemoData() {
+      document.getElementById('input-thai-date').value = '29 ตุลาคม 2569';
+      document.getElementById('input-prefix').value = 'นางสาว';
+      document.getElementById('input-fullname').value = 'สมหญิง ตัวอย่างดี';
+      document.getElementById('input-nickname').value = 'หญิง';
+      document.getElementById('input-agent-code').value = 'HB690000';
+      document.getElementById('input-idcard').value = '0 0000 00000 00 0';
+      document.getElementById('input-idcard').dispatchEvent(new Event('input'));
+      document.getElementById('input-phone').value = '080-000-0000';
+      document.getElementById('input-lineid').value = 'sample_agent';
+
+      document.getElementById('input-bank-select').value = 'กสิกรไทย จำกัด (มหาชน)';
+      document.getElementById('input-bank-custom').classList.add('hidden');
+      document.getElementById('input-bank-branch').value = 'สาขาตัวอย่าง';
+      document.getElementById('input-bank-account').value = '000-0-00000-0';
+      document.getElementById('input-bank-holder').value = 'น.ส.สมหญิง ตัวอย่างดี';
+      document.getElementById('check-bookbank-attached').checked = true;
+
+      setAgentSigMode('type');
+      document.getElementById('input-typed-sig').value = 'Somying T.';
+      document.getElementById('check-consent').checked = true;
+
+      // เปิดตัวอย่างลายเซ็นฝั่งบริษัทด้วย (ใช้ข้อความสมมติไม่ใช่ชื่อบุคคลจริง)
+      document.getElementById('input-company-typed-sig').value = 'ผู้มีอำนาจลงนาม';
+      document.getElementById('input-company-signer-title').value = 'กรรมการ / ตัวแทนผู้มีอำนาจ';
+
+      recordTimestamp();
+      updateDocumentPreview();
+      showToast('เติมข้อมูลตัวอย่าง (ข้อมูลสมมติสำหรับทดสอบ) เรียบร้อยแล้ว', 'info');
+    }
+  </script>
+
+</body></html>
